@@ -24,8 +24,11 @@ Two layers, deliberately separate:
   reads a locked snapshot. The page keeps the world in ``st.cache_resource`` so
   it survives Streamlit's per-interaction re-runs — exactly one world per session.
 
-Everything here is a **simulation for practice**: levels are indicative model
-assumptions, not live market data, and nothing trades real money.
+Levels: the base curves below are **real sovereign yields** (bond quotes at the
+2 Dec 2026 close, see ``algohns/data/sovereign_seed_curves.csv``). With a live
+feed attached (:mod:`algohns.modules.market_feed`) the world also follows the
+real market in real time: every poll moves each curve's anchor and the tick
+noise plays around it. Paper only: nothing trades real money.
 """
 from __future__ import annotations
 
@@ -96,8 +99,8 @@ class CountrySpec:
 
     ``beta_riskoff`` is the loading on the global risk factor: safe havens are
     **negative** (yields fall in a panic, a flight to quality), risky issuers
-    **positive**. The base curve is pinned by its 2y and 10y levels plus a 30y
-    term premium (``long_tp``); the 5y is interpolated.
+    **positive**. ``y2 .. y30`` is the base curve in percent: real market
+    levels (see the seed CSV), which a live feed then keeps moving.
     """
 
     code: str
@@ -105,9 +108,10 @@ class CountrySpec:
     flag: str
     region: str
     rating: str
-    short: float            # base 2y yield
-    ten: float              # base 10y yield
-    long_tp: float          # 30y base = ten + long_tp
+    y2: float               # base 2y yield, %
+    y5: float               # base 5y yield, %
+    y10: float              # base 10y yield, %
+    y30: float              # base 30y yield, %
     freq: int               # coupons per year (EU annual, US/UK/JP semi-annual)
     beta_riskoff: float     # risk-off loading (+ risky, - safe haven)
     tick_vol_bp: float      # idiosyncratic per-tick yield std-dev, in bp
@@ -115,40 +119,37 @@ class CountrySpec:
 
     def base_curve(self) -> dict[int, float]:
         """Base yield for each tenor."""
-        return {
-            2: self.short,
-            5: self.short + (self.ten - self.short) * 0.6,
-            10: self.ten,
-            30: self.ten + self.long_tp,
-        }
+        return {2: self.y2, 5: self.y5, 10: self.y10, 30: self.y30}
 
 
-# ~15 sovereigns across six contagion clusters. Levels are plausible but
-# indicative — this is a trainer, not a data feed.
-# NB: ``tick_vol_bp`` is the per-tick yield jitter — tuned lively on purpose so
+# ~15 sovereigns across six contagion clusters. Base curves are REAL yields at
+# the 2 Dec 2026 close (bond quotes by ISIN; a few points interpolated or
+# estimated, every point is documented in algohns/data/sovereign_seed_curves.csv
+# and a test keeps this table and that file in sync).
+# NB: ``tick_vol_bp`` is the per-tick yield jitter, tuned lively on purpose so
 # the tape never sits still; "Calmo" halves it, "Volatile" doubles it again.
 UNIVERSE: tuple[CountrySpec, ...] = (
     # ---- Core euro (the safe side of the single currency) ----
-    CountrySpec("DE", "Germany (Bund)",      "🇩🇪", "Core EU",      "AAA", 2.00, 2.55, 0.45, 1, -1.00, 0.40),
-    CountrySpec("NL", "Netherlands (DSL)",   "🇳🇱", "Core EU",      "AAA", 2.20, 2.78, 0.45, 1, -0.75, 0.42),
-    CountrySpec("FR", "France (OAT)",        "🇫🇷", "Core EU",      "AA-", 2.50, 3.25, 0.55, 1, -0.10, 0.50),
+    CountrySpec("DE", "Germany (Bund)",      "🇩🇪", "Core EU",      "AAA",  3.09,  3.14,  3.33,  3.73, 1, -1.00, 0.40),
+    CountrySpec("NL", "Netherlands (DSL)",   "🇳🇱", "Core EU",      "AAA",  3.10,  3.22,  3.42,  3.72, 1, -0.75, 0.42),
+    CountrySpec("FR", "France (OAT)",        "🇫🇷", "Core EU",      "A+",   3.58,  3.96,  4.48,  5.18, 1,  0.40, 0.55),
     # ---- Euro periphery (the contagion cluster) ----
-    CountrySpec("IT", "Italy (BTP)",         "🇮🇹", "Periphery EU", "BBB", 2.80, 3.55, 0.75, 1,  1.15, 0.70),
-    CountrySpec("ES", "Spain (Bono)",        "🇪🇸", "Periphery EU", "A",   2.60, 3.15, 0.60, 1,  0.85, 0.62),
-    CountrySpec("PT", "Portugal (OT)",       "🇵🇹", "Periphery EU", "A-",  2.50, 3.00, 0.55, 1,  0.95, 0.62),
-    CountrySpec("GR", "Greece (GGB)",        "🇬🇷", "Periphery EU", "BBB", 2.80, 3.35, 0.70, 1,  1.30, 0.78),
+    CountrySpec("IT", "Italy (BTP)",         "🇮🇹", "Periphery EU", "BBB+", 3.32,  3.74,  4.25,  4.87, 1,  1.15, 0.70),
+    CountrySpec("ES", "Spain (Bono)",        "🇪🇸", "Periphery EU", "A",    3.16,  3.37,  3.84,  4.45, 1,  0.85, 0.62),
+    CountrySpec("PT", "Portugal (OT)",       "🇵🇹", "Periphery EU", "A",    3.09,  3.30,  3.74,  4.35, 1,  0.95, 0.62),
+    CountrySpec("GR", "Greece (GGB)",        "🇬🇷", "Periphery EU", "BBB",  3.15,  3.54,  4.15,  4.80, 1,  1.30, 0.78),
     # ---- Anglosphere ----
-    CountrySpec("US", "US Treasury",         "🇺🇸", "Anglo",        "AA+", 3.90, 4.15, 0.35, 2, -0.65, 0.48),
-    CountrySpec("GB", "UK Gilt",             "🇬🇧", "Anglo",        "AA",  4.20, 4.55, 0.40, 2,  0.15, 0.58),
+    CountrySpec("US", "US Treasury",         "🇺🇸", "Anglo",        "AA+",  4.86,  4.91,  5.07,  5.42, 2, -0.65, 0.48),
+    CountrySpec("GB", "UK Gilt",             "🇬🇧", "Anglo",        "AA",   4.70,  4.93,  5.24,  5.68, 2,  0.15, 0.58),
     # ---- Japan ----
-    CountrySpec("JP", "Japan (JGB)",         "🇯🇵", "Japan",        "A+",  0.70, 1.62, 0.70, 2, -0.85, 0.34),
+    CountrySpec("JP", "Japan (JGB)",         "🇯🇵", "Japan",        "A+",   1.60,  2.16,  2.77,  3.99, 2, -0.85, 0.34),
     # ---- LatAm EM ----
-    CountrySpec("BR", "Brazil (NTN-F)",      "🇧🇷", "LatAm EM",     "BB",  11.2, 11.6, 0.30, 2,  1.45, 1.90),
-    CountrySpec("MX", "Mexico (Mbono)",      "🇲🇽", "LatAm EM",     "BBB", 9.30, 9.10, -0.10, 2,  1.10, 1.60),
+    CountrySpec("BR", "Brazil (NTN-F)",      "🇧🇷", "LatAm EM",     "BB",  10.95, 12.50, 13.00, 13.20, 2,  1.45, 1.90),
+    CountrySpec("MX", "Mexico (Mbono)",      "🇲🇽", "LatAm EM",     "BBB",  7.45,  8.35,  9.15,  9.95, 2,  1.10, 1.60),
     # ---- EMEA EM ----
-    CountrySpec("ZA", "South Africa (R)",    "🇿🇦", "EMEA EM",      "BB",  8.50, 9.55, 1.20, 2,  1.50, 1.90),
-    CountrySpec("TR", "Türkiye (CPI-linked)","🇹🇷", "EMEA EM",      "B",   30.0, 28.0, -1.50, 2,  2.00, 4.20),
-    CountrySpec("PL", "Poland (POLGB)",      "🇵🇱", "EMEA EM",      "A-",  5.00, 5.55, 0.50, 1,  1.00, 0.95),
+    CountrySpec("ZA", "South Africa (R)",    "🇿🇦", "EMEA EM",      "BB",   7.85,  8.34,  8.88,  9.45, 2,  1.50, 1.90),
+    CountrySpec("TR", "Türkiye (TURKGB)",    "🇹🇷", "EMEA EM",      "B+",  37.00, 33.50, 31.00, 30.00, 2,  2.00, 4.20),
+    CountrySpec("PL", "Poland (POLGB)",      "🇵🇱", "EMEA EM",      "A-",   4.70,  5.50,  5.90,  6.10, 1,  1.00, 0.95),
 )
 
 
@@ -318,12 +319,86 @@ class RateWorld:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.paused = False
+        # ---- live market anchoring (see attach_feed / apply_anchors) ----
+        self.sim_events = True              # fire simulated geopolitical shocks?
+        self.live = False                   # follow a real-market feed?
+        self.feed = None                    # object with .latest() -> FeedSnapshot
+        self._feed_version = -1             # last feed snapshot applied
+        self._needs_snap = True             # snap yields onto the next anchor
+        self.sources: dict[str, str] = {}   # per-country data provenance label
+        self.feed_time: float | None = None # data timestamp of the last anchor
 
     # ---------------------------------------------------------------- config
     def set_difficulty(self, difficulty: str) -> None:
         if difficulty in self.DIFFICULTY:
             with self._lock:
                 self.difficulty = difficulty
+
+    # ------------------------------------------------------ live anchoring
+    def attach_feed(self, feed) -> "RateWorld":
+        """Attach a real-market feed (anything with ``latest()``)."""
+        self.feed = feed
+        return self
+
+    def set_live(self, live: bool) -> None:
+        """Follow the attached feed (True) or the static base curves (False)."""
+        with self._lock:
+            if live == self.live:
+                return
+            self.live = live
+            self._feed_version = -1
+            self._needs_snap = True
+            if not live:
+                for cs in self.states.values():
+                    cs.base = cs.spec.base_curve()
+                self.sources = {}
+                self.feed_time = None
+
+    def apply_anchors(self, now: dict, prev_close: dict | None = None,
+                      sources: dict | None = None,
+                      data_time: float | None = None) -> None:
+        """Move each curve's anchor to real-market levels (percent).
+
+        ``now[code][tenor]`` becomes the OU target, so the tick noise keeps
+        playing around the real level. ``prev_close`` re-bases the session
+        change on yesterday's real close. On the first anchor after going live
+        the yields jump straight onto the real levels instead of drifting there.
+        """
+        with self._lock:
+            snap = self._needs_snap
+            for code, curve in now.items():
+                cs = self.states.get(code)
+                if cs is None:
+                    continue
+                for t in TENORS:
+                    lvl = curve.get(t)
+                    if lvl is None or not np.isfinite(lvl):
+                        continue
+                    cs.base[t] = float(lvl)
+                    if snap:
+                        cs.yld[t] = cs.prev[t] = float(lvl)
+                    pc = (prev_close or {}).get(code, {}).get(t)
+                    if pc is not None and np.isfinite(pc):
+                        cs.open[t] = float(pc)
+                    elif snap:
+                        cs.open[t] = float(lvl)
+                if snap:
+                    cs.refresh_prices()
+            self._needs_snap = False
+            if sources:
+                self.sources = dict(sources)
+            self.feed_time = data_time
+
+    def _sync_feed(self) -> None:
+        """Apply the feed's newest snapshot if it changed (cheap when not)."""
+        if not (self.live and self.feed is not None):
+            return
+        snap = self.feed.latest()
+        if snap is None or snap.version == self._feed_version:
+            return
+        self.apply_anchors(snap.now, snap.prev_close, snap.source,
+                           snap.data_time)
+        self._feed_version = snap.version
 
     # ------------------------------------------------------------ pure step
     def tick(self) -> None:
@@ -351,7 +426,9 @@ class RateWorld:
                 for t in TENORS:
                     cs.hist[t].append(cs.price[t])
             base_rate_per_tick = 0.022 * ev_mult   # ~1 event / 7s at Normale
-            if self.rng.random() < base_rate_per_tick:
+            # Always draw, so the RNG stream (and tests) do not depend on the
+            # toggle; only fire when simulated shocks are switched on.
+            if self.rng.random() < base_rate_per_tick and self.sim_events:
                 self._fire_event()
             self.ticks += 1
 
@@ -418,6 +495,7 @@ class RateWorld:
                         "spread_vs_bund_bp": (cs.yld[t] - de[t]) * 100.0,
                     }
                 rows.append({
+                    "src": self.sources.get(s.code, "SIM"),
                     "code": s.code, "name": s.name, "flag": s.flag,
                     "region": s.region, "rating": s.rating, "freq": s.freq,
                     "yield": cs.yld[10], "price": cs.price[10],
@@ -435,6 +513,8 @@ class RateWorld:
                 "rows": rows, "events": events, "ticks": self.ticks,
                 "elapsed": time.time() - self.started_at,
                 "difficulty": self.difficulty, "tenors": list(TENORS),
+                "live": self.live, "feed_time": self.feed_time,
+                "sim_events": self.sim_events,
             }
 
     def instrument(self, code: str, tenor: int) -> dict:
@@ -445,6 +525,7 @@ class RateWorld:
             de = self.states["DE"].yld[tenor]
             return {
                 "code": f"{code}_{tenor}y", "country": code, "tenor": tenor,
+                "src": self.sources.get(code, "SIM"),
                 "name": s.name, "display": f"{s.name} {tenor}y",
                 "flag": s.flag, "region": s.region, "rating": s.rating,
                 "freq": s.freq, "coupon": cs.coupon[tenor],
@@ -478,6 +559,7 @@ class RateWorld:
         while not self._stop.is_set():
             if not self.paused:
                 try:
+                    self._sync_feed()
                     self.tick()
                 except Exception:  # noqa: BLE001 - a bad tick must not kill the world
                     pass

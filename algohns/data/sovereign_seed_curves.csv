@@ -1,0 +1,61 @@
+country,tenor,yield_pct,kind,ref,as_of,source
+DE,2,3.09,bond,DE0001102465 0.25% Feb-2029,2026-12-02,Bigdata.com bond quote
+DE,5,3.14,bond,DE0001102580 ZC Feb-2032,2026-12-02,Bigdata.com bond quote
+DE,10,3.33,bond,DE0001135275 4% Jan-2037 (benchmark),2026-12-02,Bigdata.com bond quote
+DE,30,3.73,bond,DE0001102614 1.8% Aug-2053,2026-12-02,Bigdata.com bond quote
+NL,2,3.10,bond,NL0012818504 0.75% Jul-2028,2026-12-02,Bigdata.com bond quote
+NL,5,3.22,bond,NL0010071189 2.5% Jan-2033,2026-12-02,Bigdata.com bond quote
+NL,10,3.42,bond,NL0000102234 4% Jan-2037,2026-12-02,Bigdata.com bond quote
+NL,30,3.72,bond,NL0010721999 2.75% Jan-2047,2026-12-02,Bigdata.com bond quote
+FR,2,3.58,bond,FR0000571218 5.5% Apr-2029,2026-12-02,Bigdata.com bond quote
+FR,5,3.96,bond,FR0014002WK3 ZC Nov-2031,2026-12-02,Bigdata.com bond quote
+FR,10,4.48,interp,FR001400QMF9 3% Nov-2034 / FR0013257524 2% May-2048,2026-12-02,Bigdata.com bond quotes (interpolated)
+FR,30,5.18,bond,FR0010171975 4% Apr-2055,2026-12-02,Bigdata.com bond quote
+IT,2,3.32,bond,IT0005340929 2.8% Dec-2028,2026-12-02,Bigdata.com bond quote
+IT,5,3.74,bond,IT0005619546 3.15% Nov-2031,2026-12-02,Bigdata.com bond quote
+IT,10,4.25,bond,IT0005729931 4% Oct-2036,2026-12-02,Bigdata.com bond quote
+IT,30,4.87,bond,IT0005668238 4.65% Oct-2055,2026-12-02,Bigdata.com bond quote
+ES,2,3.16,bond,ES0000012B88 1.4% Jul-2028,2026-12-02,Bigdata.com bond quote
+ES,5,3.37,bond,ES0000012I32 0.5% Oct-2031,2026-12-02,Bigdata.com bond quote
+ES,10,3.84,bond,ES0000012932 4.2% Jan-2037,2026-12-02,Bigdata.com bond quote
+ES,30,4.45,extrap,ES00000124H4 5.15% Oct-2044,2026-12-02,Bigdata.com bond quote (extrapolated)
+PT,2,3.09,bond,PTOTEVOE0018 2.125% Oct-2028,2026-12-02,Bigdata.com bond quote
+PT,5,3.30,interp,PTOTEROE0014 3.875% Feb-2030 / PTOTE5OE0007 4.1% Apr-2037,2026-12-02,Bigdata.com bond quotes (interpolated)
+PT,10,3.74,bond,PTOTE5OE0007 4.1% Apr-2037,2026-12-02,Bigdata.com bond quote
+PT,30,4.35,extrap,PTOTEBOE0020 4.1% Feb-2045,2026-12-02,Bigdata.com bond quote (extrapolated)
+GR,2,3.15,extrap,GR0124034688 3.75% Jan-2028,2026-12-02,Bigdata.com bond quote (extrapolated)
+GR,5,3.54,interp,GR0124034688 3.75% Jan-2028 / GR0133011248 4% Jan-2037,2026-12-02,Bigdata.com bond quotes (interpolated)
+GR,10,4.15,bond,GR0133011248 4% Jan-2037,2026-12-02,Bigdata.com bond quote
+GR,30,4.80,est,curve extrapolation,2026-12-02,estimate
+US,2,4.86,bond,UST 2y (Treasury par curve),2026-12-02,US Treasury via Bigdata.com
+US,5,4.91,bond,UST 5y (Treasury par curve),2026-12-02,US Treasury via Bigdata.com
+US,10,5.07,bond,UST 10y (Treasury par curve),2026-12-02,US Treasury via Bigdata.com
+US,30,5.42,bond,UST 30y (Treasury par curve),2026-12-02,US Treasury via Bigdata.com
+GB,2,4.70,interp,GB00B16NNR78 4.25% Dec-2027 / GB00B24FF097 4.75% Dec-2030,2026-12-02,Bigdata.com bond quotes (interpolated)
+GB,5,4.93,interp,GB00B24FF097 4.75% Dec-2030 / GB0032452392 4.25% Mar-2036,2026-12-02,Bigdata.com bond quotes (interpolated)
+GB,10,5.24,interp,GB0032452392 4.25% Mar-2036,2026-12-02,Bigdata.com bond quote (interpolated)
+GB,30,5.68,bond,GB00B06YGN05 4.25% Dec-2055,2026-12-02,Bigdata.com bond quote
+JP,2,1.60,est,BOJ hike expected (Dec 2026),2026-12-03,estimate
+JP,5,2.16,news,JGB 5y,2026-12-02,Reuters via Bigdata.com
+JP,10,2.77,news,JGB 10y (No.385 auction day),2026-12-03,Reuters via Bigdata.com
+JP,30,3.99,news,JGB 30y,2026-12-03,Reuters via Bigdata.com
+BR,2,10.95,bond,BRSTNCNTF1Q6 NTN-F Jan-2029,2026-12-02,Bigdata.com bond quote
+BR,5,12.50,interp,BRSTNCNTF204 NTN-F Jan-2031 / BRSTNCNTF212 NTN-F Jan-2033,2026-12-02,Bigdata.com bond quotes (interpolated)
+BR,10,13.00,extrap,BRSTNCNTF212 NTN-F Jan-2033,2026-12-02,Bigdata.com bond quote (extrapolated)
+BR,30,13.20,est,curve extrapolation,2026-12-02,estimate
+MX,2,7.45,extrap,MX0MGO0000H9 Mbono 8.5% May-2029,2026-12-02,Bigdata.com bond quote (extrapolated)
+MX,5,8.35,extrap,MX0MGO0000P2 Mbono 7.75% May-2031,2026-12-02,Bigdata.com bond quote (extrapolated)
+MX,10,9.15,interp,MX0MGO0000P2 May-2031 / MX0MGO0000J5 Nov-2038,2026-12-02,Bigdata.com bond quotes (interpolated)
+MX,30,9.95,extrap,MX0MGO000102 Mbono 8% Nov-2047,2026-12-02,Bigdata.com bond quote (extrapolated)
+ZA,2,7.85,extrap,ZAG000106998 R2030,2026-12-02,Bigdata.com bond quote (extrapolated)
+ZA,5,8.34,interp,ZAG000077470 R213 Feb-2031 / ZAG000107004 R2032,2026-12-02,Bigdata.com bond quotes (interpolated)
+ZA,10,8.88,bond,ZAG000107012 R2037,2026-12-02,Bigdata.com bond quote
+ZA,30,9.45,extrap,ZAG000106972 R2044,2026-12-02,Bigdata.com bond quote (extrapolated)
+TR,2,37.00,est,CBRT policy 36% / TLREF 37.87%,2026-12-03,estimate from Reuters via Bigdata.com
+TR,5,33.50,est,inverted curve estimate,2026-12-03,estimate
+TR,10,31.00,est,inverted curve estimate,2026-12-03,estimate
+TR,30,30.00,est,inverted curve estimate,2026-12-03,estimate
+PL,2,4.70,extrap,PL0000111498 2.75% Oct-2029,2026-12-02,Bigdata.com bond quote (extrapolated)
+PL,5,5.50,interp,PL0000113783 1.75% Apr-2032,2026-12-02,Bigdata.com bond quote (interpolated)
+PL,10,5.90,extrap,PL0000115291 6% Oct-2033,2026-12-02,Bigdata.com bond quote (extrapolated)
+PL,30,6.10,est,curve extrapolation,2026-12-02,estimate

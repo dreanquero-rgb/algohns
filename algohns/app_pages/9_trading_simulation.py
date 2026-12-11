@@ -14,8 +14,11 @@ and two ``st.fragment(run_every=...)`` islands redraw the live board and the RFQ
 desk on a timer. The world lives in ``st.cache_resource`` so it survives those
 re-runs — exactly one world per session.
 
-Paper / practice only. Yield levels are indicative model assumptions, dealers
-are simulated, and nothing trades real money.
+Real market: the curves start from real sovereign yields (bond quotes at the
+seed date) and, in "Mercato reale" mode, follow Yahoo Finance in real time
+through :mod:`algohns.modules.market_feed` (US Treasury yields, Bund / Gilt /
+JGB ETFs, EM currencies, VIX and Euro Stoxx). Dealers are simulated and nothing
+trades real money.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ import pandas as pd
 import streamlit as st
 
 from algohns.core import persistence
+from algohns.modules.market_feed import YahooRatesFeed
 from algohns.modules.rate_world import TENORS, RateWorld
 from algohns.modules.rfq_sim import _TENOR_LIQUIDITY, Blotter, generate_quotes
 from algohns.ui import GREEN, RED, code_panel, header, paper_lock_banner
@@ -38,8 +42,9 @@ header(
 )
 paper_lock_banner()
 st.caption(
-    "Simulatore per esercitarsi. Livelli indicativi (ipotesi di modello, non "
-    "dati di mercato), dealer simulati, solo paper."
+    "Curve ancorate a rendimenti reali dei titoli di Stato (quotazioni per ISIN "
+    "al 2 dic 2026, fonte Bigdata.com) e mosse in tempo reale dai dati Yahoo "
+    "Finance (ritardo tipico ~15 min). Dealer simulati, solo paper."
 )
 
 QUOTE_LIFE_DEFAULT = 12.0   # seconds a dealer panel stays firm (overridable in sidebar)
@@ -51,9 +56,16 @@ BUND_HELP = "Verde = rendimento in calo (prezzo su). Rosso = rendimento in salit
 # World singleton (survives Streamlit re-runs) + per-session trader state
 # ---------------------------------------------------------------------------
 @st.cache_resource(show_spinner=False)
+def _feed() -> YahooRatesFeed:
+    """ONE Yahoo poller for the whole server: one batched request a minute,
+    however many sessions are trading."""
+    return YahooRatesFeed(interval_s=60.0).start()
+
+
+@st.cache_resource(show_spinner=False)
 def _world(seed: int) -> RateWorld:
     """One live world per seed, already ticking on its background thread."""
-    return RateWorld(seed=seed).start()
+    return RateWorld(seed=seed).attach_feed(_feed()).start()
 
 
 _LIFE_DEFAULT = {"trades": 0, "realized": 0.0, "edge_sum": 0.0,
@@ -67,7 +79,36 @@ ss.setdefault("ts_rfq", None)           # active RFQ: dict or None
 ss.setdefault("ts_flash", None)         # last-fill confirmation message
 ss.setdefault("ts_life", {**_LIFE_DEFAULT, **(persistence.load_state(SCORE_KEY) or {})})
 
+feed = _feed()
 world = _world(ss["ts_seed"])
+
+SRC_STYLE = {   # provenance badge per curve: label, colour, tooltip
+    "LIVE": ("LIVE", "#16C784", "Rendimenti reali Yahoo (CBOE ^FVX/^TNX/^TYX)"),
+    "ETF": ("ETF", "#3B82F6", "Movimento reale da ETF governativi (Bund/Gilt/JGB)"),
+    "ETF+RISK": ("ETF+R", "#8B5CF6", "Bund reale + spread mosso da VIX ed Euro Stoxx reali"),
+    "FX": ("FX", "#F59E0B", "Movimento reale della valuta locale vs USD + tassi USA/Bund"),
+    "SEED": ("SEED", "#8A9099", "Livello reale al 2 dic 2026, in attesa di dati live"),
+    "SIM": ("SIM", "#5A616B", "Simulazione pura dal livello reale di partenza"),
+}
+
+
+def _badge(src: str) -> str:
+    label, color, tip = SRC_STYLE.get(src, SRC_STYLE["SIM"])
+    return (f"<span title='{tip}' style='border:1px solid {color};color:{color};"
+            f"border-radius:4px;padding:0 4px;font-size:.6rem;font-weight:700'>"
+            f"{label}</span>")
+
+
+def _clock(ts: float | None) -> str:
+    """Epoch seconds as Italian local time (falls back to UTC)."""
+    if not ts:
+        return "n/d"
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        return datetime.fromtimestamp(ts, ZoneInfo("Europe/Rome")).strftime("%H:%M")
+    except Exception:  # noqa: BLE001 - no tz database on the host
+        return time.strftime("%H:%M UTC", time.gmtime(ts))
 
 
 # ---------------------------------------------------------------------------
@@ -75,9 +116,22 @@ world = _world(ss["ts_seed"])
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.markdown("### ⚡ Desk controls")
+    mode = st.radio(
+        "Fonte prezzi", ["📡 Mercato reale (Yahoo)", "🎲 Simulazione pura"],
+        key="ts_mode",
+        help="Reale: le curve seguono i dati Yahoo Finance e il rumore "
+             "intraday gira attorno al livello vero. Simulazione: partono dai "
+             "livelli reali e poi vanno per conto loro.",
+    )
+    live = mode.startswith("📡")
+    sim_shocks = st.toggle(
+        "Shock geopolitici simulati", value=not live, key=f"ts_shocks_{live}",
+        help="Eventi inventati (etichetta SIM) sopra al mercato. In modalità "
+             "reale sono spenti di default: le notizie vere arrivano da Yahoo.",
+    )
     difficulty = st.select_slider(
         "Regime", options=["Calmo", "Normale", "Volatile"], value="Normale",
-        help="Scala volatilità e frequenza degli eventi geopolitici.",
+        help="Scala il rumore intraday e la frequenza degli shock simulati.",
     )
     size_mm = st.number_input("Size RFQ (mln nominali)", min_value=0.5,
                               max_value=50.0, value=2.0, step=0.5)
@@ -99,6 +153,21 @@ with st.sidebar:
         ss["ts_flash"] = None
         st.rerun()
 
+    if live:
+        fst = feed.status()
+        if fst["ok"]:
+            st.caption(f"📡 Yahoo aggiornato alle {_clock(fst['last_ok'])} · "
+                       f"{fst['polls']} letture · nuova lettura ogni 60s")
+        elif fst["last_error"]:
+            st.caption("📡 Yahoo non raggiungibile, uso i livelli reali al "
+                       f"{fst['seed_as_of']}. Errore: {fst['last_error'][:120]}")
+        else:
+            st.caption("📡 Collegamento a Yahoo Finance in corso…")
+        if st.button("↻ Aggiorna dati reali ora", use_container_width=True):
+            feed.refresh_now()
+
+world.set_live(live)
+world.sim_events = bool(sim_shocks)
 world.set_difficulty(difficulty)
 world.paused = bool(paused)
 ss["ts_size_cache"] = size_mm
@@ -151,13 +220,43 @@ def live_board() -> None:
     m[3].metric("Edge+ rate", f"{stats['edge_hit_rate']*100:.0f}%")
     m[4].metric("Regime", snap["difficulty"])
 
+    fs = feed.latest() if snap["live"] else None
+    if snap["live"]:
+        if fs is None:
+            st.caption("📡 In attesa della prima lettura Yahoo: per ora curve ai "
+                       "livelli reali del 2 dic 2026.")
+        else:
+            st.markdown(
+                f"<div style='font-size:.7rem;color:#8A9099;margin-top:6px'>"
+                f"📡 MERCATO REALE · dati Yahoo delle {_clock(fs.data_time)} "
+                f"(ritardo tipico ~15 min) · letto alle {_clock(fs.fetched_at)}"
+                f"</div>", unsafe_allow_html=True)
+            q = st.columns(5)
+            ust = fs.now.get("US", {})
+            ust_prev = fs.prev_close.get("US", {})
+            if ust.get(10) is not None and ust_prev.get(10) is not None:
+                q[0].metric("UST 10y reale", f"{ust[10]:.3f}%",
+                            f"{(ust[10] - ust_prev[10]) * 100:+.1f} bp",
+                            delta_color="inverse")
+            names = {"^VIX": "VIX", "^STOXX50E": "Euro Stoxx 50",
+                     "EURUSD=X": "EUR/USD", "BZ=F": "Brent"}
+            for col, (tk, label) in zip(q[1:], names.items()):
+                if tk in fs.quotes:
+                    v = fs.quotes[tk]
+                    fmt = f"{v:,.4f}" if tk == "EURUSD=X" else f"{v:,.2f}"
+                    chg = fs.quote_chg_pct.get(tk)
+                    col.metric(label, fmt,
+                               f"{chg:+.2f}%" if chg is not None else None,
+                               delta_color="inverse" if tk == "^VIX" else "normal")
+
     st.divider()
     left, right = st.columns([3, 2])
 
     # ---- Market tape, grouped by region so contagion is visible ----
     with left:
         st.markdown("##### 🌍 Market tape · 10y")
-        st.caption(BUND_HELP + " · slope = 2s10s (bp).")
+        st.caption(BUND_HELP + " · slope = 2s10s (bp) · Δ sess. vs chiusura "
+                   "reale di ieri in modalità reale.")
         order = ["Core EU", "Periphery EU", "Anglo", "Japan",
                  "LatAm EM", "EMEA EM"]
         by_region: dict[str, list] = {k: [] for k in order}
@@ -167,14 +266,14 @@ def live_board() -> None:
                 "font-family:ui-monospace,monospace;font-size:.82rem'>"]
         html.append(
             "<tr style='color:#8A9099;text-align:right;font-size:.7rem'>"
-            "<th style='text-align:left'>Bond</th><th>10y</th>"
+            "<th style='text-align:left'>Bond</th><th>Fonte</th><th>10y</th>"
             "<th>Δ sess.</th><th>2s10s</th><th>vs Bund</th><th>Price</th></tr>")
         for region in order:
             group = by_region.get(region, [])
             if not group:
                 continue
             html.append(
-                f"<tr><td colspan='6' style='padding-top:8px;color:#8A9099;"
+                f"<tr><td colspan='7' style='padding-top:8px;color:#8A9099;"
                 f"font-size:.68rem;letter-spacing:.1em;text-transform:uppercase'>"
                 f"{region}</td></tr>")
             for r in group:
@@ -186,6 +285,7 @@ def live_board() -> None:
                     "<tr style='border-top:1px solid rgba(255,255,255,.05)'>"
                     f"<td style='text-align:left'>{r['flag']} {r['name']}"
                     f"<span style='color:#5A616B'> · {r['rating']}</span></td>"
+                    f"<td style='text-align:right'>{_badge(r['src'])}</td>"
                     f"<td style='text-align:right;color:{cp}'>{r['yield']:.2f}%</td>"
                     f"<td style='text-align:right;color:{ct}'>{arrow} "
                     f"{abs(r['chg_session_bp']):.1f}</td>"
@@ -200,11 +300,32 @@ def live_board() -> None:
 
     # ---- Geopolitical event ticker ----
     with right:
-        st.markdown("##### 📰 Geopolitics")
         now = time.time()
-        events = snap["events"][:8]
-        if not events:
-            st.caption("Mercato tranquillo… per ora.")
+        if fs is not None and fs.news:
+            st.markdown("##### 📰 Notizie reali · Yahoo Finance")
+            for n in fs.news[:6]:
+                ago = max(0, int(now - n["ts"]))
+                when = (f"{ago // 60} min fa" if ago < 3600
+                        else f"{ago // 3600} h fa")
+                title = (n["title"].replace("<", "&lt;").replace(">", "&gt;"))
+                link = n["link"] if n["link"].startswith("https://") else ""
+                text = (f"<a href='{link}' target='_blank' style='color:#E6E9ED;"
+                        f"text-decoration:none'>{title}</a>") if link else title
+                st.markdown(
+                    f"<div style='border-left:3px solid #16C784;padding:2px 10px;"
+                    f"margin-bottom:6px'><span style='color:#16C784;font-size:.62rem;"
+                    f"font-weight:700;letter-spacing:.08em'>LIVE · "
+                    f"{n['publisher'].upper()}</span><span style='color:#5A616B;"
+                    f"font-size:.62rem'> · {when}</span><br><span style='font-size:"
+                    f".82rem'>{text}</span></div>", unsafe_allow_html=True)
+        events = snap["events"][:8] if snap["sim_events"] else []
+        if snap["sim_events"]:
+            st.markdown("##### 🎲 Shock simulati")
+            if not events:
+                st.caption("Mercato tranquillo, per ora.")
+        elif fs is None or not fs.news:
+            st.caption("Shock simulati spenti: il mercato si muove solo con i "
+                       "dati reali e il rumore intraday.")
         for e in events:
             col = RED if e["bp"] > 0 else GREEN   # yields up red, down green
             ago = max(0, int(now - e["ts"]))
@@ -216,7 +337,7 @@ def live_board() -> None:
                 f"<div style='border-left:3px solid {col};padding:2px 10px;"
                 f"margin-bottom:6px'>"
                 f"<span style='color:{col};font-size:.62rem;font-weight:700;"
-                f"letter-spacing:.08em'>{tag} · {e['category'].upper()} · "
+                f"letter-spacing:.08em'>SIM · {tag} · {e['category'].upper()} · "
                 f"{curve}</span>"
                 f"<span style='color:#5A616B;font-size:.62rem'> · {ago}s fa</span>"
                 f"<br><span style='color:#E6E9ED;font-size:.82rem'>"
@@ -246,6 +367,10 @@ def rfq_desk() -> None:
     inst = world.instrument(country, tenor)
     inst_code = inst["code"]
 
+    ref = feed.seed.refs.get(country, {}).get(tenor, "")
+    st.markdown(f"{_badge(inst['src'])} <span style='color:#8A9099;"
+                f"font-size:.72rem'>Ancora reale: {ref}</span>",
+                unsafe_allow_html=True)
     c = st.columns(4)
     c[0].metric(f"{tenor}y mid", f"{inst['price']:.2f}")
     c[1].metric("Yield", f"{inst['yield']:.2f}%")
@@ -291,7 +416,7 @@ def rfq_desk() -> None:
     bb, ba = res.best_bid, res.best_ask
 
     st.progress(max(0.0, min(1.0, remaining / life_s)),
-                text=("⏱ quota scaduta — rifai RFQ" if expired
+                text=("⏱ quota scaduta, rifai RFQ" if expired
                       else f"⏱ {remaining:.1f}s · firm"))
     lines = ["<table style='width:100%;border-collapse:collapse;"
              "font-family:ui-monospace,monospace;font-size:.82rem'>",
@@ -334,7 +459,7 @@ def rfq_desk() -> None:
         _book(rfq, "HIT", bb.bid, -res_size(rfq))
     if a[2].button("✋ PASS", use_container_width=True, key="ts_pass"):
         ss["ts_rfq"] = None
-        ss["ts_flash"] = "Pass — nessun trade."
+        ss["ts_flash"] = "Pass: nessun trade."
         st.rerun(scope="fragment")
 
 
@@ -421,21 +546,30 @@ with st.expander("🏆 Scoreboard (persistente tra le sessioni)"):
 
 with st.expander("ℹ️ Come funziona / come si gioca"):
     st.markdown(
-        "- Il **mondo gira da solo**: ~15 curve sovrane (2/5/10/30y) si muovono "
-        "in tempo reale e gli eventi geopolitici hanno una **forma di curva** — "
-        "le sorprese di banca centrale colpiscono il front end, fiscale e "
-        "aste il lungo, il risk-off sposta tutta la curva. Il contagio è visibile: "
-        "declassano l'Italia e la periferia allarga insieme.\n"
+        "- **Livelli reali**: ogni curva (2/5/10/30y) parte da rendimenti veri "
+        "di titoli di Stato quotati al 2 dic 2026 (ISIN nel riquadro RFQ).\n"
+        "- **Mercato reale (Yahoo)**: ogni 60s il desk legge Yahoo Finance e "
+        "sposta le curve. Etichette: **LIVE** = rendimenti Treasury veri; "
+        "**ETF** = movimento reale degli ETF su Bund, Gilt e JGB convertito in "
+        "rendimento con la duration; **ETF+R** = Bund reale più spread mosso da "
+        "VIX ed Euro Stoxx reali; **FX** = mercati emergenti mossi dalla loro "
+        "valuta reale. Tra una lettura e l'altra il rumore intraday gira "
+        "attorno al livello vero. Yahoo è in ritardo di circa 15 minuti.\n"
+        "- **Simulazione pura**: stessi livelli di partenza, poi il mondo va "
+        "per conto suo, con shock geopolitici a forma di curva (banca centrale "
+        "sul front end, fiscale e aste sul lungo, risk-off su tutta la curva).\n"
         "- **LIFT** = compri al best offer (long). **HIT** = vendi al best bid "
         "(short). **PASS** = nessun dealer batte il fair, lasci stare.\n"
-        "- Le quote sono **ferme ~5s**: se tardi scadono e il mercato è già "
-        "scappato.\n"
+        "- Le quote restano **ferme per i secondi scelti nella barra laterale**: "
+        "se tardi scadono e il mercato è già scappato.\n"
         "- Il **P&L del trader** si aggiorna a ogni transazione e marca live le "
-        "posizioni aperte; lo **scoreboard** sopra resta tra le sessioni."
+        "posizioni aperte; lo **scoreboard** resta tra le sessioni. Cambiare "
+        "fonte prezzi con posizioni aperte sposta i mark."
     )
 
 code_panel(
-    [("rate_world", RateWorld), ("rfq_sim", Blotter)],
+    [("rate_world", RateWorld), ("market_feed", YahooRatesFeed),
+     ("rfq_sim", Blotter)],
     title="Engine source",
-    intro="Il motore del mondo e il blotter, pescati live con inspect.",
+    intro="Il motore del mondo, il feed Yahoo e il blotter, pescati live con inspect.",
 )

@@ -18,7 +18,7 @@ requests>=2.31
 pyarrow>=14.0              # parquet disk cache
 
 # --- Market data -------------------------------------------------------------
-yfinance>=0.2.40           # prices & fundamentals
+yfinance>=0.2.54           # prices, fundamentals, live rates feed (yf.Search)
 pandas-datareader>=0.10    # Stooq long history (backtests back to the 1990s)
 
 # --- Module 1: European bond screener ---------------------------------------
