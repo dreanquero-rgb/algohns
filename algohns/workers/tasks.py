@@ -63,7 +63,9 @@ def _scheduled_rebalance(engine: AlpacaExecutionEngine | None = None) -> dict[st
     upstream: the engine refuses to construct a non-paper client.
     """
     settings = get_settings()
-    engine = engine or AlpacaExecutionEngine()
+    # The confirmed strategy belongs to Portfolio Management, so it trades the PM
+    # account, never the HFT one (they are the same when no PM keys are set).
+    engine = engine or AlpacaExecutionEngine(*settings.pm_alpaca_keys())
 
     if not engine.configured:
         return {"status": "skipped", "reason": "alpaca keys not configured"}
@@ -173,16 +175,6 @@ class InlineScheduler:
                 id="scheduled_rebalance", replace_existing=True,
             )
         self.scheduler.start()
-
-    def schedule_rebalance(self, target_weights: dict[str, float], cron: str = "0 15 * * 1-5") -> None:
-        from apscheduler.triggers.cron import CronTrigger
-
-        self.scheduler.add_job(
-            lambda: _rebalance(target_weights, dry_run=False),
-            CronTrigger.from_crontab(cron),
-            id="rebalance",
-            replace_existing=True,
-        )
 
     def stop(self) -> None:
         self.scheduler.shutdown(wait=False)

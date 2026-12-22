@@ -9,7 +9,9 @@ where live market APIs are unreachable:
   earnings, CPI, long interest rate and PE10.
 * ``us10y_monthly.csv``     — US 10-year Treasury yield, monthly since 1953.
 
-Source: the public `datasets/` open-data collection on GitHub.
+Source: the public `datasets/` open-data collection on GitHub. Both monthly
+series are averages of daily closes; the months after the end of the files are
+computed the same way from Yahoo Finance when a page asks for ``live`` data.
 """
 from __future__ import annotations
 
@@ -35,35 +37,40 @@ def sp500_constituents() -> pd.DataFrame:
     return df
 
 
-def sp500_tickers(limit: int | None = None) -> list[str]:
-    df = sp500_constituents()
-    if df.empty:
-        return []
-    tickers = df["Symbol"].astype(str).tolist()
-    return tickers[:limit] if limit else tickers
+def _later_months(last: pd.Timestamp, symbol: str) -> pd.Series:
+    """Monthly averages of ``symbol`` for the months after ``last``.
+
+    The current month is the average so far. Empty when Yahoo does not answer.
+    """
+    from ..core.data_providers import get_market_data
+
+    try:
+        first = last + pd.offsets.MonthBegin(1)
+        daily = get_market_data().history(symbol, start=first.date().isoformat())
+        if daily.empty:
+            return pd.Series(dtype=float)
+        close = daily.iloc[:, 0]
+        close.index = pd.DatetimeIndex(close.index).tz_localize(None)
+        monthly = close.resample("MS").mean().round(2)
+        return monthly[monthly.index > last]
+    except Exception:  # noqa: BLE001 - the bundled months still stand
+        return pd.Series(dtype=float)
 
 
-def sector_breakdown() -> pd.Series:
-    """Company count per GICS sector (real index composition)."""
-    df = sp500_constituents()
-    if df.empty or "GICS Sector" not in df:
-        return pd.Series(dtype=int)
-    return df["GICS Sector"].value_counts()
+def spx_history(live: bool = False) -> pd.DataFrame:
+    """S&P 500 monthly since 1871 (price, dividend, earnings, CPI, rates, PE10).
+
+    ``live`` adds the months after the end of the file (price only).
+    """
+    df = _bundled_spx()
+    if live and not df.empty:
+        extra = _later_months(df.index[-1], "^GSPC").rename("SP500").to_frame()
+        df = pd.concat([df, extra.reindex(columns=df.columns)]) if len(extra) else df
+    return df
 
 
 @lru_cache(maxsize=1)
-def cik_map() -> dict[str, str]:
-    """ticker -> zero-padded CIK, from the bundled constituents (offline)."""
-    df = sp500_constituents()
-    if df.empty or "CIK" not in df:
-        return {}
-    return {str(r.Symbol).upper(): str(int(r.CIK)).zfill(10)
-            for r in df.itertuples() if pd.notna(r.CIK)}
-
-
-@lru_cache(maxsize=1)
-def spx_history() -> pd.DataFrame:
-    """S&P 500 monthly since 1871 (price, dividend, earnings, CPI, rates, PE10)."""
+def _bundled_spx() -> pd.DataFrame:
     path = _DATA / "spx_monthly_1871.csv"
     if not path.exists():
         return pd.DataFrame()
@@ -73,9 +80,20 @@ def spx_history() -> pd.DataFrame:
     return df[df["SP500"] > 0]
 
 
+def us10y(live: bool = False) -> pd.Series:
+    """US 10-year Treasury yield, monthly since 1953 (percent).
+
+    ``live`` adds the months after the end of the file.
+    """
+    s = _bundled_us10y()
+    if live and not s.empty:
+        extra = _later_months(s.index[-1], "^TNX")
+        s = pd.concat([s, extra]).rename(s.name) if len(extra) else s
+    return s
+
+
 @lru_cache(maxsize=1)
-def us10y() -> pd.Series:
-    """US 10-year Treasury yield, monthly since 1953 (percent)."""
+def _bundled_us10y() -> pd.Series:
     path = _DATA / "us10y_monthly.csv"
     if not path.exists():
         return pd.Series(dtype=float)
@@ -83,18 +101,15 @@ def us10y() -> pd.Series:
     return pd.to_numeric(df["Rate"], errors="coerce").dropna().rename("US 10Y yield %")
 
 
-def spx_prices(start: str = "1990-01-01") -> pd.Series:
-    """S&P 500 index level from `start` — real data for long backtests."""
-    hist = spx_history()
-    if hist.empty:
-        return pd.Series(dtype=float)
-    return hist.loc[hist.index >= start, "SP500"].rename("S&P 500")
+def available() -> dict[str, str]:
+    """What the repository ships, as (label, size) for the home page."""
+    from . import fundamentals, sovereign_bonds
 
-
-def available() -> dict[str, int]:
-    """Row counts of the bundled datasets (for a data-status panel)."""
+    spx, y10 = spx_history(), us10y()
+    companies = fundamentals.universe()
     return {
-        "S&P 500 constituents": len(sp500_constituents()),
-        "S&P 500 monthly history": len(spx_history()),
-        "US 10Y yield history": len(us10y()),
+        "Government bonds": f"{len(sovereign_bonds.registry()):,}",
+        "Companies": f"{len(companies):,}",
+        "S&P 500 history": f"{len(spx):,} months" if len(spx) else "missing",
+        "US 10-year yield": f"{len(y10):,} months" if len(y10) else "missing",
     }

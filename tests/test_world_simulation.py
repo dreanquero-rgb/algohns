@@ -10,7 +10,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from algohns.modules.reference_data import sp500_constituents
 from algohns.modules.world_events import (
     EVENT_CATALOGUE,
     EventScope,

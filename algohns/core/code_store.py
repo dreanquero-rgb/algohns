@@ -56,7 +56,7 @@ EDITABLE: dict[str, dict[str, str]] = {
         "module": "algohns.modules.backtest_suite",
     },
     "strategy_lab": {
-        "label": "Strategy Lab — screening rules & code generation",
+        "label": "Strategy Lab: screening rules & code generation",
         "module": "algohns.modules.strategy_lab",
     },
     "hft_strategies": {
@@ -64,15 +64,15 @@ EDITABLE: dict[str, dict[str, str]] = {
         "module": "algohns.modules.hft_strategies",
     },
     "world_forward": {
-        "label": "World Simulation — forward engine",
+        "label": "World Simulation: forward engine",
         "module": "algohns.modules.world_forward",
     },
     "stochastic": {
-        "label": "World Simulation — stochastic price paths",
+        "label": "World Simulation: stochastic price paths",
         "module": "algohns.modules.stochastic",
     },
     "bond_engine": {
-        "label": "Bond calculator — YTM / duration / tax",
+        "label": "Bond calculator: YTM / duration / tax",
         "module": "algohns.modules.bond_engine",
     },
 }

@@ -208,29 +208,6 @@ class WorldTimeline:
             return True
         return bool(held & set(ev.targets_resolved))
 
-    def country_impairment(self, step: int) -> dict[str, float]:
-        """Cap-weighted impairment by revenue geography at `step`."""
-        weighted: dict[str, float] = {}
-        totals: dict[str, float] = {}
-        by_ticker = {c.ticker: c for c in COMPANIES}
-        for ticker in self.tickers:
-            spec = by_ticker.get(ticker)
-            if spec is None:
-                continue
-            cap = self.market_caps.get(ticker, [spec.market_cap_usd])[
-                min(step, len(self.market_caps.get(ticker, [1])) - 1)
-            ]
-            imp = self.impairment[ticker][step]
-            for country, share in spec.revenue_geography.items():
-                w = cap * share
-                weighted[country] = weighted.get(country, 0.0) + imp * w
-                totals[country] = totals.get(country, 0.0) + w
-        return {
-            c: (weighted[c] / totals[c] if totals[c] > 0 else 0.0)
-            for c in weighted
-        }
-
-
 def simulate_world(
     graph: SupplyChainGraph,
     config: ForwardConfig | None = None,

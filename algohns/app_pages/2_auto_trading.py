@@ -1,4 +1,4 @@
-"""Streamlit page — Module 2: Alpaca Auto-Trading + Risk Profiling.
+"""Streamlit page, Module 2: Alpaca Auto-Trading + Risk Profiling.
 
 Flow: the investor answers a risk questionnaire → gets a profile and a suggested
 strategic allocation → backtests it (integrated here, separate from Module 3) →
@@ -16,12 +16,14 @@ from algohns.config import get_settings
 from algohns.core.data_providers import get_market_data
 from algohns.core.persistence import clear_state, load_state, save_state
 from algohns.core import strategy_store as pmstore
-from algohns.modules.alpaca_execution import AlpacaExecutionEngine, OrderTicket
-from algohns.modules.backtest_suite import Backtester, compute_metrics
-from algohns.modules.risk_profile import ASSET_PROXIES, QUESTIONS, compute_profile
 from algohns.modules import alpaca_execution as ae_mod
+from algohns.modules import fundamentals, pm_screen
 from algohns.modules import risk_profile as rp_mod
 from algohns.modules import strategy_lab as sl
+from algohns.modules.alpaca_execution import AlpacaExecutionEngine, OrderTicket
+from algohns.modules.backtest_suite import Backtester
+from algohns.modules.quotes import stock_quotes
+from algohns.modules.risk_profile import ASSET_PROXIES, QUESTIONS, compute_profile
 from algohns import charts as ch
 from algohns.ui import code_editor, code_panel, dependency_notice, header, paper_lock_banner
 
@@ -38,7 +40,7 @@ def _show_alpaca_error(prefix: str, exc: Exception) -> None:
     msg = str(exc)
     if "40310000" in msg or "rejected by user request" in msg:
         st.warning(
-            "🚫 **Trading is suspended on this Alpaca account** — the "
+            "🚫 **Trading is suspended on this Alpaca account**: the "
             "`suspend_trade` flag is on, so every new order is rejected "
             "(this is an account switch, not an app bug). Use the "
             "**⚙️ Account trading status → Re-enable trading** button at the top "
@@ -132,54 +134,14 @@ def _persist_strategy(weights: dict) -> None:
     save_state("active_strategy", {"weights": clean})
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def _lab_universe():
-    """Curated screening universe with real betas/caps — cache it."""
-    return sl.demo_universe()
-
-
-# FinanceDatabase market-cap buckets, biggest first (used to keep the largest
-# names when the position cap bites, since the full DB has no numeric cap).
-CAP_ORDER = ["Mega Cap", "Large Cap", "Mid Cap", "Small Cap", "Micro Cap", "Nano Cap"]
-
-
-# US listing venues in FinanceDatabase's `exchange` field. Alpaca only trades
-# US-listed equities, so restricting to these (and to plain tickers) keeps the
-# strategy universe to instruments the paper account can actually buy — a
-# foreign listing like 3690N.MX / WMT.DE is rejected by Alpaca (code 42210000).
-_US_EXCHANGES = {"NMS", "NYQ", "NGM", "NCM", "ASE", "PCX", "BATS", "NYS",
-                 "NASDAQ", "NYSE"}
-
-
 @st.cache_data(ttl=3600, show_spinner="Loading the full instrument universe…")
-def _full_universe():
-    """The FinanceDatabase equity universe, restricted to Alpaca-tradable names.
+def _full_universe() -> pd.DataFrame:
+    """FinanceDatabase equities the Alpaca paper account can buy (~8k names).
 
-    Same source as Backtest & Optimize, but filtered to US-listed equities with
-    plain tickers (~8k names) so every pick can actually be traded on the Alpaca
-    paper account. It carries sector / industry / country / currency and a
-    market-cap *band* (a category, not a number) — but no per-name beta or
-    volatility, so the risk-based filters only apply to the curated set.
+    Sector, country and a market-cap *band*, but no per-name beta, volatility or
+    yield: the risk rules apply to the measured universe only.
     """
-    from algohns.modules import universe as un
-    if not un.available():
-        return pd.DataFrame()
-    df = un.search("Equities", limit=1_000_000)
-    if df.empty:
-        return df
-    sym = df["symbol"].astype(str)
-    df = df[df["exchange"].isin(_US_EXCHANGES) & sym.str.fullmatch(r"[A-Z]{1,5}")]
-    # Rename so the screener never mistakes the categorical cap for a number.
-    return df.rename(columns={"symbol": "ticker", "market_cap": "cap_category"})
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def _tradable_symbols() -> list[str]:
-    """Symbols Alpaca can actually trade (cached). Empty if keys/network absent."""
-    try:
-        return sorted(AlpacaExecutionEngine(*get_settings().pm_alpaca_keys()).tradable_symbols())
-    except Exception:  # noqa: BLE001
-        return []
+    return pm_screen.full_universe()
 
 
 # Paper Trading is first (what you return to once a strategy exists); the
@@ -217,10 +179,10 @@ def _risk_level(avg_beta: float | None, avg_vol: float | None) -> str:
 # RISK QUESTIONNAIRE
 # =============================================================================
 with tab_risk:
-    st.subheader("Investor risk questionnaire — advisory only")
+    st.subheader("Investor risk questionnaire: advisory only")
     st.caption(
         "This only **advises** how you might split your capital given your risk "
-        "appetite. It does not drive trading — the strategy you actually trade is "
+        "appetite. It does not drive trading: the strategy you actually trade is "
         "defined in the **Strategy Lab**. Filled once and saved to disk, so it "
         "reloads on restart; change anything and recompute to update it.")
 
@@ -250,7 +212,7 @@ with tab_risk:
         st.session_state["saved_risk_answers"] = answers
         st.session_state["saved_risk_prefs"] = prefs
         if save_state("risk_profile", {"answers": answers, "preferences": prefs}):
-            st.toast("Risk profile saved — it will reload automatically next time.")
+            st.toast("Risk profile saved: it will reload automatically next time.")
 
     if st.session_state.get("risk_profile") is not None:
         if st.button("🗑️ Clear saved profile"):
@@ -307,7 +269,7 @@ with tab_risk:
                 "label": profile.label, **sugg,
                 "tickers": dict(profile.ticker_allocation),
             }
-            st.success("Salvato come spunto — apri lo **Strategy Lab**. "
+            st.success("Salvato come spunto: apri lo **Strategy Lab**. "
                        "(Resta un suggerimento: non parte nessun ordine.)")
 
 # =============================================================================
@@ -318,7 +280,7 @@ with tab_bt:
     weights = _confirmed_strategy()
     if not weights:
         st.info("No confirmed strategy yet. Build one in the **Strategy Lab** and "
-                "press **Confirm strategy** — then backtest it here.")
+                "press **Confirm strategy**, then backtest it here.")
     else:
         st.caption(f"Confirmed strategy · {len(weights)} holdings. "
                    "This backtests the exact weights you will trade.")
@@ -337,7 +299,7 @@ with tab_bt:
                     missing = [t for t in weights if t not in prices.columns]
                     if missing:
                         st.warning("No price history for: " + ", ".join(missing)
-                                   + " — backtested on the rest.")
+                                   + ". Backtested on the rest.")
                     res = Backtester(prices).run(held, rebalance="Q")
                     m = res.metrics.as_dict()
                     k = st.columns(4)
@@ -347,7 +309,7 @@ with tab_bt:
                     k[3].metric("Volatility", f"{m['annual_volatility']*100:.2f}%")
                     st.plotly_chart(
                         ch.line(res.equity_curve.rename("Portfolio").to_frame(),
-                                title="Equity curve — confirmed strategy"),
+                                title="Equity curve: confirmed strategy"),
                         width="stretch")
                     st.plotly_chart(
                         ch.area(res.drawdown_curve.rename("Drawdown"),
@@ -379,7 +341,7 @@ with tab_paper:
     if settings.alpaca_pm_configured:
         with st.expander("⚙️ Account trading status", expanded=False):
             st.caption(
-                "If orders are rejected with **code 40310000 — 'new orders are "
+                "If orders are rejected with **code 40310000, 'new orders are "
                 "rejected by user request'**, trading is suspended on the account. "
                 "Re-enable it here and retry.")
             b1, b2 = st.columns(2)
@@ -387,7 +349,7 @@ with tab_paper:
                 try:
                     if engine.trade_suspended():
                         st.error("🚫 Trading is **SUSPENDED** on this account "
-                                 "(`suspend_trade` is on) — new orders are rejected.")
+                                 "(`suspend_trade` is on), so new orders are rejected.")
                     else:
                         st.success("✅ Trading is **enabled** on this account.")
                 except Exception as exc:  # noqa: BLE001
@@ -452,7 +414,7 @@ with tab_paper:
                 m[1].metric("Return cumulato", f"{pct:.2f}%")
                 st.plotly_chart(
                     ch.line(hist[["equity"]].rename(columns={"equity": "Equity"}),
-                            title=f"Equity curve — {range_label}", yfmt="$,.0f"),
+                            title=f"Equity curve: {range_label}", yfmt="$,.0f"),
                     width="stretch")
                 ret = (hist["profit_loss_pct"] * 100).rename("Return %").to_frame()
                 st.plotly_chart(
@@ -470,20 +432,41 @@ with tab_paper:
             st.caption("Premi **Refresh snapshot** per caricare portafoglio e return.")
 
     with sub[1]:
+        q = st.columns([1, 1, 1, 1])
+        symbol = q[0].text_input("Symbol", value="SPY", key="ord_symbol").strip().upper()
+        quote = stock_quotes([symbol]).get(symbol) if symbol else None
+        if quote:
+            chg = quote.change_pct
+            q[1].metric(f"Last ({quote.source})", f"{quote.price:,.2f}",
+                        None if chg is None else f"{chg:+.2f}%")
+            if quote.bid and quote.ask:
+                q[2].metric("Bid", f"{quote.bid:,.2f}")
+                q[3].metric("Ask", f"{quote.ask:,.2f}")
+            if quote.ts:
+                st.caption("Price of " + pd.Timestamp(quote.ts, unit="s", tz="UTC")
+                           .tz_convert("Europe/Rome").strftime("%d %b %Y, %H:%M")
+                           + " (Rome time).")
+        elif symbol:
+            q[1].caption(f"No quote for {symbol}.")
         with st.form("order"):
-            cc = st.columns(3)
-            symbol = cc[0].text_input("Symbol", value="SPY")
-            side = cc[1].selectbox("Side", ["buy", "sell"])
-            otype = cc[2].selectbox("Type", ["market", "limit"])
+            cc = st.columns(2)
+            side = cc[0].selectbox("Side", ["buy", "sell"])
+            otype = cc[1].selectbox("Type", ["market", "limit"])
             cc2 = st.columns(3)
             qty = cc2[0].number_input("Qty", value=1.0, min_value=0.0, step=1.0)
             notional = cc2[1].number_input("Notional $ (0=use qty)", value=0.0, min_value=0.0, step=50.0)
-            limit_price = cc2[2].number_input("Limit price", value=0.0, min_value=0.0, step=0.5)
+            # Proposed once per symbol: a default that followed the live quote
+            # would replace a price already typed.
+            start_px = st.session_state.setdefault(
+                f"_ord_ref_{symbol}", round(quote.price, 2)) if quote else 0.0
+            limit_price = cc2[2].number_input(
+                "Limit price", value=start_px, min_value=0.0, step=0.5,
+                key=f"ord_limit_{symbol}", help="Used by limit orders only.")
             preview = st.form_submit_button("Preview")
             execute = st.form_submit_button("Execute (PAPER)", type="primary")
-        ticket = OrderTicket(symbol=symbol.upper(), qty=(qty or None) if notional == 0 else None,
+        ticket = OrderTicket(symbol=symbol, qty=(qty or None) if notional == 0 else None,
                              notional=notional or None, side=side, type=otype,
-                             limit_price=limit_price or None)
+                             limit_price=(limit_price or None) if otype == "limit" else None)
         if preview:
             try:
                 _safe_json(engine.preview_order(ticket))
@@ -495,7 +478,7 @@ with tab_paper:
                 # time-bucketed client_order_id so a double-click can't double-send.
                 if (ticket.symbol, ticket.side) in engine.open_order_keys():
                     st.warning(f"↪️ An open {ticket.side} order for {ticket.symbol} "
-                               "already exists — not sending a duplicate. Cancel it "
+                               "already exists, so no duplicate is sent. Cancel it "
                                "or wait for it to fill.")
                 else:
                     import time as _t
@@ -543,7 +526,7 @@ with tab_paper:
                         "Stato": _clean(o.get("status"), "OrderStatus."),
                         "Quando": o.get("filled_at") or o.get("submitted_at") or "—",
                     } for o in orders]
-                    st.dataframe(pd.DataFrame(rows), use_container_width=True,
+                    st.dataframe(pd.DataFrame(rows), width="stretch",
                                  hide_index=True)
                 elif orders:
                     _show_alpaca_error("Journal error", Exception(orders[0].get("error", "?")))
@@ -557,64 +540,21 @@ with tab_paper:
 # =============================================================================
 # Italian labels for the weighting methods (English keys stay in the code).
 _WEIGHTING_IT = {
-    "equal": "equamente — stesso peso a ogni titolo",
-    "inverse_vol": "inverso della volatilità — le meno volatili pesano di più",
-    "market_cap": "per capitalizzazione — le più grandi pesano di più",
+    "equal": "equamente: stesso peso a ogni titolo",
+    "inverse_vol": "inverso della volatilità: le meno volatili pesano di più",
+    "market_cap": "per capitalizzazione: le più grandi pesano di più",
 }
 
 
 def _weighting_label(k: str) -> str:
-    return _WEIGHTING_IT.get(k, f"{k} — {sl.WEIGHTINGS.get(k, '')}")
-
-
-def _criteria_to_dict(c) -> dict:
-    return {
-        "beta_min": c.beta_min, "beta_max": c.beta_max,
-        "market_cap_min": c.market_cap_min, "market_cap_max": c.market_cap_max,
-        "max_volatility": c.max_volatility, "min_dividend_yield": c.min_dividend_yield,
-        "sectors": list(c.sectors), "exclude_sectors": list(c.exclude_sectors),
-        "countries": list(c.countries), "max_positions": c.max_positions,
-        "expression": c.expression,
-    }
-
-
-def _dict_to_criteria(d: dict):
-    return sl.ScreenCriteria(
-        beta_min=d.get("beta_min"), beta_max=d.get("beta_max"),
-        market_cap_min=d.get("market_cap_min"), market_cap_max=d.get("market_cap_max"),
-        max_volatility=d.get("max_volatility"),
-        min_dividend_yield=d.get("min_dividend_yield"),
-        sectors=tuple(d.get("sectors") or ()),
-        exclude_sectors=tuple(d.get("exclude_sectors") or ()),
-        countries=tuple(d.get("countries") or ()),
-        max_positions=int(d.get("max_positions") or 20),
-        expression=d.get("expression") or "",
-    )
-
-
-def _screen_to_weights(full_db: bool, cap_sel, criteria, weighting: str):
-    """Re-run a screen against the live universe -> (picks, weights)."""
-    universe = _full_universe() if full_db else _lab_universe()
-    if universe.empty:
-        return universe, {}
-    screen_src = universe
-    if full_db and "cap_category" in universe.columns:
-        if cap_sel:
-            screen_src = screen_src[screen_src["cap_category"].isin(cap_sel)]
-        rank = {c: i for i, c in enumerate(CAP_ORDER)}
-        screen_src = screen_src.assign(
-            _caprank=screen_src["cap_category"].map(rank).fillna(99)
-        ).sort_values("_caprank")
-    picks = sl.screen_universe(screen_src, criteria)
-    weights = sl.build_weights(picks, weighting) if not picks.empty else {}
-    return picks, weights
+    return _WEIGHTING_IT.get(k, f"{k}: {sl.WEIGHTINGS.get(k, '')}")
 
 
 def _save_pm_strategy(name, criteria, weighting, full_db, cap_sel, risk_level) -> None:
     pmstore.save_strategy(pmstore.Strategy(
         name=(name or "PM strategy").strip(), section="PM", kind="rules",
         params={
-            "criteria": _criteria_to_dict(criteria), "weighting": weighting,
+            "criteria": pm_screen.criteria_to_dict(criteria), "weighting": weighting,
             "full_db": bool(full_db), "cap_sel": list(cap_sel or []),
             "risk_level": risk_level,
         },
@@ -636,7 +576,7 @@ def _execute_pm_weights(weights: dict, invest_pct: float, dry_run: bool,
 
 @st.fragment
 def strategy_lab_panel() -> None:
-    st.subheader("Strategy Lab — state the rules, read the code")
+    st.subheader("Strategy Lab: state the rules, read the code")
     st.caption(
         "The questionnaire gives a risk profile; this tab is where that becomes "
         "an explicit, inspectable rule set. The Python at the bottom is generated "
@@ -648,41 +588,37 @@ def strategy_lab_panel() -> None:
     saved_pm = pmstore.list_strategies("PM")
     if saved_pm:
         with st.expander(f"📚 Strategie salvate ({len(saved_pm)})", expanded=False):
-            st.caption("Ognuna si può ri-eseguire in ogni momento: ri-screena il "
-                       "full database e ribilancia il conto PM ai nuovi pesi.")
+            st.caption("Ognuna si può rieseguire in ogni momento: applica di nuovo le "
+                       "regole ai dati di oggi e ribilancia il conto PM.")
             for s in saved_pm:
                 p = s.params
                 row = st.columns([4, 1, 1, 1])
                 row[0].markdown(
                     f"**{s.name}** · pesatura `{p.get('weighting')}` · "
-                    f"{'full DB' if p.get('full_db') else 'curated'} · "
+                    f"{'database completo' if p.get('full_db') else 'S&P 500 + ADR'} · "
                     f"rischio {p.get('risk_level', '?')}")
                 if row[1].button("👁", key=f"pm_lib_dry_{s.id}", help="Dry-run"):
                     try:
-                        _, w = _screen_to_weights(
-                            p.get("full_db"), p.get("cap_sel"),
-                            _dict_to_criteria(p["criteria"]), p["weighting"])
+                        w = pm_screen.weights_from_params(p)
                         if not w:
                             st.info("Lo screen non seleziona titoli ora.")
                         else:
                             st.dataframe(pd.DataFrame(_execute_pm_weights(w, 100, True)),
-                                         use_container_width=True, hide_index=True)
+                                         width="stretch", hide_index=True)
                     except Exception as exc:  # noqa: BLE001
                         _show_alpaca_error("Dry-run", exc)
                 if row[2].button("🔁", key=f"pm_lib_run_{s.id}",
                                  help="Ri-screena & ribilancia",
                                  disabled=not settings.alpaca_pm_configured):
                     try:
-                        _, w = _screen_to_weights(
-                            p.get("full_db"), p.get("cap_sel"),
-                            _dict_to_criteria(p["criteria"]), p["weighting"])
+                        w = pm_screen.weights_from_params(p)
                         if not w:
                             st.warning("Lo screen non seleziona titoli ora.")
                         else:
                             plan = _execute_pm_weights(w, 100, False, True)
                             _persist_strategy(w)
                             st.success(f"Ribilanciato su «{s.name}»: {len(plan)} ordini.")
-                            st.dataframe(pd.DataFrame(plan), use_container_width=True,
+                            st.dataframe(pd.DataFrame(plan), width="stretch",
                                          hide_index=True)
                     except Exception as exc:  # noqa: BLE001
                         _show_alpaca_error("Esecuzione", exc)
@@ -692,15 +628,31 @@ def strategy_lab_panel() -> None:
 
     src = st.radio(
         "Universe",
-        ["Full database (FinanceDatabase — 100k+ equities)",
-         "Curated (real beta & volatility)"],
+        ["S&P 500 and large ADRs (measured beta, volatility, yield)",
+         "Full database (FinanceDatabase, about 8,000 US listings)"],
         horizontal=True,
-        help="Full database screens every equity we hold — the same source as "
-             "Backtest & Optimize — on sector / country / market-cap band. The "
-             "curated set is smaller but carries real per-name beta and "
-             "volatility, so the risk-based filters and weightings work there.")
+        help="The first set carries market cap, beta, volatility, dividend yield "
+             "and P/E for each company, so every rule below works. The second is "
+             "wider but only knows sector, country and market-cap band.")
     full_db = src.startswith("Full")
-    universe = _full_universe() if full_db else _lab_universe()
+    if full_db:
+        universe = _full_universe()
+    else:
+        universe = pm_screen.measured_universe()
+        day = fundamentals.as_of(universe)
+        note = st.columns([4, 1])
+        note[0].caption(
+            f"Figures of {day:%d %b %Y} from Yahoo Finance. Volatility: daily "
+            "returns over one year. Beta: weekly returns on the S&P 500 over two "
+            "years." if day else "")
+        if note[1].button("↻ Update figures", key="pm_fund_refresh",
+                          help="Downloads prices and quotes of every company. "
+                               "Takes about a minute."):
+            with st.spinner("Downloading from Yahoo Finance…"):
+                try:
+                    universe = fundamentals.refresh()
+                except Exception as exc:  # noqa: BLE001
+                    st.warning(f"Not updated, the previous figures stay: {exc}")
 
     if universe.empty:
         st.warning("Universe unavailable (is FinanceDatabase installed?), so the "
@@ -713,29 +665,29 @@ def strategy_lab_panel() -> None:
                      if "country" in universe else [])
 
         st.markdown("**1 · Investable-universe rules**")
-        beta_min = beta_max = cap_min = max_vol = None
+        beta_min = beta_max = cap_min = max_vol = min_dy = None
         cap_sel: list[str] = []
         if has_risk:
-            r1 = st.columns(4)
+            r1 = st.columns(5)
             beta_band = r1[0].slider("Beta band", 0.0, 2.5, (0.0, 1.30), 0.05,
                                      help="Sensitivity to the market factor. "
                                           "Below 1.0 is defensive.")
             cap_min_bn = r1[1].number_input("Min market cap ($bn)", 0.0, 5000.0, 50.0, 10.0)
             max_vol = r1[2].slider("Max volatility", 0.05, 1.00, 0.45, 0.01,
-                                   help="Annualised. Approximated as beta x 16% market vol.")
-            max_pos = r1[3].number_input("Max positions", 1, 50, 12, 1)
+                                   help="Annualised, measured over the last year.")
+            min_dy = r1[3].number_input("Min dividend yield (%)", 0.0, 15.0, 0.0,
+                                        0.5) / 100 or None
+            max_pos = r1[4].number_input("Max positions", 1, 50, 12, 1)
             beta_min = beta_band[0] or None
             beta_max = beta_band[1]
             cap_min = cap_min_bn * 1e9 if cap_min_bn else None
         else:
             r1 = st.columns([3, 1])
-            cap_sel = r1[0].multiselect("Market-cap band", CAP_ORDER,
+            cap_sel = r1[0].multiselect("Market-cap band", pm_screen.CAP_ORDER,
                                         default=["Mega Cap", "Large Cap"])
             max_pos = r1[1].number_input("Max positions", 1, 100, 25, 1)
-            st.caption("The full database has no per-name beta or volatility, so "
-                       "the beta / volatility filters and risk weightings apply "
-                       "only to the curated set. Here, screen by sector, country "
-                       "and market-cap band.")
+            st.caption("No per-name beta, volatility or yield here: screen by "
+                       "sector, country and market-cap band.")
 
         r2 = st.columns(2)
         keep_sectors = r2[0].multiselect("Only these sectors (empty = all)", sectors)
@@ -745,10 +697,10 @@ def strategy_lab_panel() -> None:
         keep_countries = r3[0].multiselect("Only these domiciles (empty = all)", countries)
         expression = r3[1].text_input(
             "Advanced filter (optional pandas expression)",
-            placeholder=("beta < 1.1 & market_cap > 2e11" if has_risk
+            placeholder=("beta < 1.1 & pe < 20" if has_risk
                          else "sector == 'Technology'"),
             help="One boolean expression over the screening columns. Evaluated "
-                 "with no builtins and no attribute access — it can filter rows "
+                 "with no builtins and no attribute access: it can filter rows "
                  "and nothing else.",
         )
 
@@ -759,21 +711,13 @@ def strategy_lab_panel() -> None:
         rebalance_sl = st.selectbox("Rebalance", ["Q", "M", "Y", "none"], index=0,
                                     key="sl_rebal")
 
-        # For the full DB, pre-filter by market-cap band and sort so the position
-        # cap keeps the biggest names (there is no numeric cap to nlargest on).
-        screen_src = universe
-        if full_db and "cap_category" in universe.columns:
-            if cap_sel:
-                screen_src = screen_src[screen_src["cap_category"].isin(cap_sel)]
-            rank = {c: i for i, c in enumerate(CAP_ORDER)}
-            screen_src = screen_src.assign(
-                _caprank=screen_src["cap_category"].map(rank).fillna(99)
-            ).sort_values("_caprank")
+        screen_src = pm_screen.by_cap_band(universe, cap_sel)
 
         try:
             criteria = sl.ScreenCriteria(
                 beta_min=beta_min, beta_max=beta_max,
                 market_cap_min=cap_min, max_volatility=max_vol,
+                min_dividend_yield=min_dy,
                 sectors=tuple(keep_sectors),
                 exclude_sectors=tuple(drop_sectors),
                 countries=tuple(keep_countries),
@@ -803,7 +747,7 @@ def strategy_lab_panel() -> None:
         k[3].metric("Risk level", risk_level)
 
         if picks.empty:
-            st.info("No instrument satisfies these rules — loosen a constraint.")
+            st.info("No instrument satisfies these rules: loosen a constraint.")
         else:
             weights = sl.build_weights(picks, weighting)
             st.session_state["lab_weights"] = weights
@@ -812,12 +756,21 @@ def strategy_lab_panel() -> None:
                                  for t in shown["ticker"]]
             base_cols = [c for c in ("ticker", "name", "sector", "country")
                          if c in shown.columns]
-            extra = [c for c in ("beta", "volatility", "cap_category")
+            extra = [c for c in ("market_cap", "beta", "volatility", "dividend_yield",
+                                 "pe", "cap_category")
                      if c in shown.columns]
             st.dataframe(
                 shown[base_cols + extra + ["weight %"]]
                 .sort_values("weight %", ascending=False),
                 width="stretch", hide_index=True, height=320,
+                column_config={
+                    "market_cap": st.column_config.NumberColumn(
+                        "market cap $", format="compact"),
+                    "volatility": st.column_config.NumberColumn(format="percent"),
+                    "dividend_yield": st.column_config.NumberColumn(
+                        "dividend yield", format="percent"),
+                    "pe": st.column_config.NumberColumn("P/E", format="%.1f"),
+                },
             )
 
             cc = st.columns(2)
@@ -825,7 +778,7 @@ def strategy_lab_panel() -> None:
             with cc[0]:
                 st.plotly_chart(
                     ch.hbar(wser.index, wser.values * 100,
-                            title=f"Target weights — {weighting}", height=340,
+                            title=f"Target weights: {weighting}", height=340,
                             value_fmt="{:.1f}", suffix="%"),
                     width="stretch")
             with cc[1]:
@@ -862,8 +815,8 @@ def strategy_lab_panel() -> None:
                 profile=(profile.label if profile else "custom"),
             )
             with st.expander("📄 Generated strategy (read-only equivalent)"):
-                st.caption("Generated from the rules above — the editable, "
-                           "runnable version is in section 5.")
+                st.caption("Generated from the rules above: the editable, "
+                           "runnable version is in section 6.")
                 st.code(code, language="python", line_numbers=True)
                 st.download_button("⬇️ Download strategy.py", code.encode(),
                                    file_name="algohns_strategy.py",
@@ -901,7 +854,7 @@ def strategy_lab_panel() -> None:
                         plan = _execute_pm_weights(weights, invest_pct, False, close_untracked)
                         st.success(f"✅ «{strat_name}» salvata e **portafoglio costruito**: "
                                    f"{len(plan)} ordini inviati sul conto PM.")
-                        st.dataframe(pd.DataFrame(plan), use_container_width=True,
+                        st.dataframe(pd.DataFrame(plan), width="stretch",
                                      hide_index=True)
                     except Exception as exc:  # noqa: BLE001
                         _show_alpaca_error("Esecuzione fallita", exc)
@@ -914,33 +867,31 @@ def strategy_lab_panel() -> None:
                 if settings.alpaca_pm_configured:
                     try:
                         plan = _execute_pm_weights(weights, invest_pct, True, close_untracked)
-                        st.dataframe(pd.DataFrame(plan), use_container_width=True,
+                        st.dataframe(pd.DataFrame(plan), width="stretch",
                                      hide_index=True)
                     except Exception as exc:  # noqa: BLE001
                         _show_alpaca_error("Anteprima", exc)
                 else:
                     st.info("Conto PM non configurato.")
 
-            with st.expander("🤖 Automate — trade this strategy daily"):
+            with st.expander("🤖 Automate: trade the saved strategies daily"):
                 st.caption(
-                    "After confirming, a background worker can rebalance the paper "
-                    "account to this strategy every weekday. It needs a running "
-                    "process (it does not run while only the browser is open):")
-                st.code(
-                    "ALGO_AUTO_REBALANCE=true \\\n"
-                    "celery -A algohns.workers.celery_app.app beat --loglevel=info\n"
-                    "# in a second shell:\n"
-                    "celery -A algohns.workers.celery_app.app worker --loglevel=info",
-                    language="bash")
-                st.caption("The worker rebalances to the **confirmed strategy** "
-                           "(saved above) on the schedule in ALGO_REBALANCE_CRON, "
-                           "and self-gates on the market clock.")
+                    "A background worker applies the rules of every enabled saved "
+                    "strategy to the day's data and rebalances the PM paper account "
+                    "once a day while the market is open. It needs a machine that is "
+                    "always on (see docs/ORACLE_SETUP.md); a browser tab is not enough:")
+                st.code("ALGO_WORKER_ENABLED=true python -m algohns.workers.runner",
+                        language="bash")
+                st.caption("Without `ALGO_WORKER_ENABLED=true` it only logs what it "
+                           "would do. With Redis, the Celery beat in "
+                           "`algohns/workers` rebalances to the confirmed "
+                           "strategy on `ALGO_REBALANCE_CRON` instead.")
 
             st.divider()
-            st.markdown("**5 · Edit & run the strategy yourself**")
+            st.markdown("**6 · Edit & run the strategy yourself**")
             seed = (
                 "# `universe` (a DataFrame) plus screen_universe / build_weights /\n"
-                "# ScreenCriteria and pd / np are already available — no imports.\n"
+                "# ScreenCriteria and pd / np are already available: no imports.\n"
                 "# Edit the rules, set a `weights` dict, then press Run.\n\n"
                 "criteria = ScreenCriteria(\n"
                 "    max_positions=12,\n"
@@ -1008,7 +959,7 @@ with tab_code:
 
     _algo_seed = (
         "# `universe` (the tradable US equity DataFrame), screen_universe,\n"
-        "# build_weights, ScreenCriteria and pd / np are available — no imports.\n"
+        "# build_weights, ScreenCriteria and pd / np are available: no imports.\n"
         "# Define select(universe) -> {ticker: weight}; it is called on Update.\n\n"
         "def select(universe):\n"
         "    criteria = ScreenCriteria(max_positions=15)\n"
@@ -1052,7 +1003,7 @@ with tab_code:
         if st.button("🔄 Update algorithm (→ confirmed strategy)", type="primary"):
             _persist_strategy(st.session_state["algo_code_weights"])
             st.session_state["strategy_confirmed"] = True
-            st.success("Algorithm updated — its output is now the confirmed "
+            st.success("Algorithm updated: its output is now the confirmed "
                        "strategy the paper account trades.")
             st.rerun()
 
@@ -1060,13 +1011,13 @@ with tab_code:
     st.subheader("Engine source (read-only)")
     st.caption(
         "Everything the auto-trader runs, pulled live with `inspect`. Execution is "
-        "Alpaca **paper** only — real-money trading is locked platform-wide."
+        "Alpaca **paper** only: real-money trading is locked platform-wide."
     )
     code_panel(
         [("Strategy lab", sl),
          ("Risk questionnaire", rp_mod),
          ("Alpaca execution", ae_mod)],
-        title="Auto-trading engine — full source",
+        title="Auto-trading engine: full source",
         intro="Screening and weighting rules, the risk questionnaire, and the "
               "Alpaca execution façade with its paper-trading lock.",
         expanded=False, filename="algohns_autotrader.py",

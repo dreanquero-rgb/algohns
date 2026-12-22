@@ -1,4 +1,4 @@
-# --- Node / Cloudflare (legacy V11) ---
+# --- Node / Cloudflare (redirect Worker) ---
 node_modules/
 .wrangler/
 .dev.vars
@@ -19,9 +19,4 @@ env/
 
 # --- Runtime data / caches ---
 algohns/data/cache/
-algohns/data/edgar/
 *.parquet
-supply_chain*.html
-
-# pyvis vendored assets (written next to generated graph HTML)
-lib/

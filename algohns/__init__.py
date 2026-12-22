@@ -1,16 +1,16 @@
-"""Algohns — Alpaca Paper trading and quant research platform.
+"""Algohns: government bonds, paper trading and quant research platform.
 
-A modular, glue-code architecture that integrates best-in-class open-source
-quant libraries into a single Streamlit-driven platform:
+``app.py`` is the Streamlit entry point. In this package:
 
-    Module 1  bond_engine        European Bond Yield & Multi-Tax Engine
-    Module 2  alpaca_execution   Alpaca Asynchronous Auto-Trading Engine
-    Module 3  backtest_suite     Backtesting & Portfolio Optimization Suite
-    Module 4  supply_chain_graph S&P 500 Supply Chain Graph Analytics
+    modules     the engines (bonds, quotes, screening, backtest, simulations)
+    app_pages   one Streamlit page per section
+    panels      page sections shared by more than one page
+    core        price downloads, saved strategies, small helpers
+    workers     background auto-trading (paper accounts)
+    data        datasets shipped with the app
 
-Each module degrades gracefully when an optional heavy dependency
-(QuantLib, alpaca-py, spaCy, PyPortfolioOpt, vectorbt ...) is not installed,
-so the platform always boots and tells the user what to `pip install`.
+Heavy optional packages (QuantLib, PyPortfolioOpt, ib_async, Celery) are imported
+lazily: without them the app runs and says what to `pip install`.
 """
 
 __version__ = "12.0.0"

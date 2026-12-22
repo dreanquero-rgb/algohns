@@ -10,115 +10,96 @@ python_version: "3.11"
 ---
 
 <!-- The YAML block above is Hugging Face Spaces configuration (ignored on
-     GitHub). It pins Python 3.11 — avoiding the pyarrow/type-inference break on
-     bleeding-edge Python that bit us on Streamlit Community Cloud — and tells
-     the Space to run `app.py` with the Streamlit SDK. See docs/DEPLOY_HUGGINGFACE.md. -->
+     GitHub): Python 3.11, Streamlit SDK, app.py. See docs/DEPLOY_HUGGINGFACE.md. -->
 
 # Algohns
 
-Algohns V12 is a modular **quant asset-management platform** that glues
-best-in-class open-source financial libraries into a single, high-performance
-**Streamlit** dashboard. It is the Python successor to the Algohns V11 Cloudflare
-Worker, extending it from Alpaca paper-trading into a five-module quant OS.
+A Streamlit platform for government bonds, paper trading and quant research.
 
-> **Paper trading only.** Real-money execution is locked platform-wide, exactly
-> as in V11. The Alpaca engine refuses to construct a non-paper client.
+> **Paper trading only.** Real-money execution is locked platform-wide: the
+> Alpaca engine refuses to build a non-paper client, and the Interactive Brokers
+> connection can only read prices.
 
----
+## Sections
 
-## The five modules
+| Page | What it does |
+|---|---|
+| **Bond Yield & Tax** | 169 real government bonds of 18 countries valued on live levels, plus Borsa Italiana, rendimentibtp.it, an LSEG BTP archive and CSV import. Net and gross yield, duration, convexity, coupon calendar, taxes of several countries. Curves (Nelson-Siegel), spreads and slopes. |
+| **Portfolio & Rebalance** | Risk questionnaire, stock screening on measured market cap, beta, volatility, dividend yield and P/E of 508 companies, generated Python, orders on the paper account with the live price in the ticket. |
+| **Backtest & Optimize** | Max Sharpe, minimum variance, risk parity, Black-Litterman; walk-forward by default; S&P 500 since 1871. |
+| **World Simulation** | World events, supply-chain contagion on 54 companies, bankruptcies, and their effect on a portfolio you can edit while it runs. |
+| **HFT Engine** | Intraday strategies on 1-minute bars with stop-loss, position limits and volatility targeting. |
+| **Trading Simulation** | An RFQ desk: pick a bond, ask the dealers for a price, hit, lift or pass, and follow your P&L trade by trade. |
+| **Code Studio** | Read and edit the engines from the browser (private instances only). |
 
-| # | Module | File | What it does |
-|---|--------|------|--------------|
-| 1 | **European Bond Yield & Multi-Tax Engine** | `algohns/modules/bond_engine.py` | Net YTM (TIR/XIRR), accrued interest, Macaulay/Modified Duration, Convexity + dynamic taxation (IT 12.5% white-list vs 26% corporate, *disaggio d'emissione*, *minusvalenze*). QuantLib cross-check. |
-| 2 | **Alpaca Asynchronous Engine** | `algohns/modules/alpaca_execution.py` + `algohns/workers/` | Paper order execution, portfolio sync, rebalancing; background workers via Celery/Redis or APScheduler (runs with the browser closed). |
-| 3 | **Backtesting & Portfolio Optimization** | `algohns/modules/backtest_suite.py` | Max Sharpe / Min-Variance / Risk Parity / Black-Litterman (PyPortfolioOpt) + full risk metrics (Sharpe, Sortino, Calmar, Max Drawdown, Alpha, Beta, VaR/CVaR). |
-| 4 | **S&P 500 Supply Chain Graph** | `algohns/modules/supply_chain_graph.py` | Mines 10-K/10-Q filings (sec-edgar-downloader / EDGAR API), extracts supplier–customer links (spaCy + RegEx), builds a directed graph (NetworkX) with contagion metrics and an interactive PyVis view. |
-| 5 | **Global Government Bond Curves** | `algohns/modules/gov_curves.py` | Fits Nelson-Siegel term structures to real LSEG instrument quotes (MAD-robust outlier rejection), compares BTP/Bund/OAT/Bonos/Gilt/Treasury/JGB, live multi-country 10y history from FRED, spreads and 2s10s shape. |
-| 6 | **World Simulation (forward test)** | `algohns/modules/stochastic.py`, `news_engine.py`, `world_forward.py` | Monte Carlo price formation (GBM, Student-t, Merton jump-diffusion, Heston, Vasicek/CIR rates) driven by a combinatorial news space of ~5k event kinds / ~99k headlines. |
-| 6 | **World Simulation** | `algohns/modules/world_*.py` + `public/world/` | Forward-looking stress test: 54 real companies on an orthographic globe, a weighted-random world-event generator (49 templates, Poisson arrivals), two-clock supply-chain contagion, bankruptcy hazard, and a portfolio that stays editable mid-run because the simulated world is portfolio-independent. |
+## Where the prices come from
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full **repository map**
-(which upstream repos feed each module) and design rationale.
+Every price carries the name of its source. The first one that answers wins:
 
----
+| | Interactive Brokers | Yahoo Finance | Shipped with the app |
+|---|---|---|---|
+| Government bonds | bid/ask of the single bond | country ETFs, US yields and futures move the last real close | closes of 21 Dec 2026 |
+| Stocks and ETFs | bid/ask | quote with bid/ask, or last 15-minute bar | - |
+| Histories, news, fundamentals | - | yes | S&P 500 and US 10-year monthly series, fundamentals table |
+
+Yahoo needs no key and works everywhere. Interactive Brokers is optional and
+needs **your own IB Gateway or TWS running on the same machine or network, or reachable through an SSH tunnel**: see
+[`docs/ORACLE_SETUP.md`](docs/ORACLE_SETUP.md#interactive-brokers-prices-optional).
+It cannot work on Streamlit Community Cloud or Hugging Face.
 
 ## Quick start
 
 ```bash
-# 1. Install
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python -m spacy download en_core_web_sm      # for Module 4 NER (optional)
-
-# 2. Configure
-cp .env.example .env                          # add Alpaca paper keys, SEC user-agent
-
-# 3. Run the dashboard
-streamlit run app.py
+pip install -r requirements.txt        # or requirements-full.txt for everything
+cp .env.example .env                   # Alpaca paper keys, login code, IBKR
+streamlit run app.py                   # http://localhost:8501
 ```
 
-Open http://localhost:8501.
+With Docker: `docker compose up --build` (dashboard, Redis, Celery worker, beat).
 
-### Background auto-trading (Module 2)
+### Trading with the browser closed
 
 ```bash
-# Production: Celery + Redis
-celery -A algohns.workers.celery_app.app worker --loglevel=info
-celery -A algohns.workers.celery_app.app beat   --loglevel=info
-
-# Laptop: no broker required
-python -c "from algohns.workers.tasks import InlineScheduler; s=InlineScheduler(); s.start()"
+ALGO_WORKER_ENABLED=true python -m algohns.workers.runner
 ```
 
-### Docker (full stack)
-
-```bash
-docker compose up --build        # dashboard + redis + worker + beat
-```
-
-### Deploy (Streamlit Cloud + Cloudflare redirect)
-
-The dashboard runs on **Streamlit Community Cloud** (or any Python host); the
-Cloudflare Worker at `algohns.dreanquero.workers.dev` redirects to it via the `APP_URL`
-var. Full step-by-step in [`docs/DEPLOY.md`](docs/DEPLOY.md).
-
----
+It runs every *enabled* saved strategy: HFT ones each minute, Portfolio ones once
+a day. Without `ALGO_WORKER_ENABLED=true` it only logs what it would do. It needs
+a machine that never sleeps: [`docs/ORACLE_SETUP.md`](docs/ORACLE_SETUP.md).
 
 ## Configuration
 
-All settings come from environment variables / `.env` (never hard-coded):
+Environment variables, `.env`, or the host's secrets. The full list with comments
+is in [`.env.example`](.env.example). The ones that matter most:
 
 | Variable | Purpose |
 |---|---|
-| `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` | Alpaca **paper** credentials (Module 2) |
-| `ALPACA_PAPER` | Must stay `true` (real-money is locked) |
-| `REDIS_URL` | Celery broker/backend (Module 2) |
-| `SEC_USER_AGENT` | `Name email@example.com` — required by SEC EDGAR (Modules 4 & 5) |
-| `DEFAULT_TAX_RESIDENCE` | Default tax profile (Module 1) |
+| `ALGO_APP_PASSCODE` | Login code. **Set your own**: the default is in this public repository. |
+| `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` | Alpaca **paper** keys, HFT account |
+| `ALPACA_PM_API_KEY`, `ALPACA_PM_SECRET_KEY` | Second paper account for Portfolio Management |
+| `IBKR_HOST`, `IBKR_PORT` | Your IB Gateway or TWS (read-only prices) |
+| `ALGO_WORKER_ENABLED` | Lets the background worker place paper orders |
 
----
+## Keeping the data current
 
-## Graceful degradation
+```bash
+python -m algohns.modules.fundamentals   # company figures from Yahoo, about a minute
+python scripts/build_world.py            # after changing the simulated world
+```
 
-Every heavy dependency (QuantLib, alpaca-py, PyPortfolioOpt, spaCy, Celery,
-pyvis…) is imported lazily. If one is missing the platform still boots and the
-relevant page shows an actionable `pip install …` hint — you can run any subset
-of modules.
+The app also refreshes the company figures from its own button, and the worker
+does it once a week. The bond list (`algohns/data/sovereign_bonds.csv`) holds the
+issues and their last real close; live levels are applied on top of it.
 
----
+## More
 
-## Legacy: Algohns V11 (Cloudflare Worker)
-
-The V11 vanilla-JS application is preserved at `legacy/_worker_v11.js` (with the
-`public/` assets and the `*.bat` / `*.ps1` helpers at the repo root). The active
-`_worker.js` is now a thin **redirect Worker** that forwards `algohns.dreanquero.workers.dev`
-to the live Streamlit app — see [`docs/DEPLOY.md`](docs/DEPLOY.md).
-
----
+* [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): how the code is organised and why
+* [`docs/DEPLOY.md`](docs/DEPLOY.md): Streamlit Cloud, Render, Docker, the redirect Worker
+* [`docs/DEPLOY_HUGGINGFACE.md`](docs/DEPLOY_HUGGINGFACE.md): Hugging Face Spaces
+* `legacy/_worker_v11.js`: the old V11 Worker, kept for reference
 
 ## Disclaimer
 
-For research and paper-trading only. Tax rates are indicative and configurable;
-verify against current legislation and your own fiscal advisor. Not investment
-advice.
+For research and paper trading only. Tax rates are indicative and configurable:
+check them against current law and with your own adviser. Not investment advice.

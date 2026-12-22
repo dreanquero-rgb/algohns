@@ -1,20 +1,23 @@
-"""Reusable Portfolio Management screening — no Streamlit.
+"""Portfolio Management screening, shared by the page and the 24/7 runner.
 
-Mirrors the Strategy Lab's screen so the 24/7 runner can rebuild a saved PM
-strategy's target weights off the same universe and rules the app used. The
-app's page keeps its own cached copies; this module is the Streamlit-free path
-for the worker.
+A saved strategy is a set of rules, not a list of stocks: both sides rebuild its
+target weights here, from the same universe and with the same code.
 """
 from __future__ import annotations
 
+from dataclasses import asdict
 from functools import lru_cache
 
 import pandas as pd
 
+from . import fundamentals
 from . import strategy_lab as sl
 
-__all__ = ["CAP_ORDER", "curated_universe", "full_universe", "weights_from_params"]
+__all__ = ["CAP_ORDER", "measured_universe", "full_universe", "by_cap_band",
+           "criteria_to_dict", "criteria_from_dict", "picks_from_params",
+           "weights_from_params"]
 
+# FinanceDatabase market-cap bands, biggest first.
 CAP_ORDER = ["Mega Cap", "Large Cap", "Mid Cap", "Small Cap", "Micro Cap", "Nano Cap"]
 
 # US listing venues (FinanceDatabase `exchange`); Alpaca trades US equities only.
@@ -22,9 +25,9 @@ _US_EXCHANGES = {"NMS", "NYQ", "NGM", "NCM", "ASE", "PCX", "BATS", "NYS",
                  "NASDAQ", "NYSE"}
 
 
-@lru_cache(maxsize=1)
-def curated_universe() -> pd.DataFrame:
-    return sl.demo_universe()
+def measured_universe() -> pd.DataFrame:
+    """S&P 500 and large ADRs with measured cap, beta, volatility and yield."""
+    return fundamentals.universe()
 
 
 @lru_cache(maxsize=1)
@@ -41,7 +44,27 @@ def full_universe() -> pd.DataFrame:
     return df.rename(columns={"symbol": "ticker", "market_cap": "cap_category"})
 
 
-def _criteria_from_dict(d: dict):
+def by_cap_band(universe: pd.DataFrame, bands=None) -> pd.DataFrame:
+    """Keep the chosen market-cap bands, biggest first.
+
+    The full database has bands instead of numbers, so this order is what makes
+    the position limit keep the largest companies.
+    """
+    if "cap_category" not in universe.columns:
+        return universe
+    if bands:
+        universe = universe[universe["cap_category"].isin(bands)]
+    rank = {c: i for i, c in enumerate(CAP_ORDER)}
+    order = universe["cap_category"].map(rank).fillna(99).sort_values(kind="stable")
+    return universe.loc[order.index]
+
+
+def criteria_to_dict(c: sl.ScreenCriteria) -> dict:
+    """The rules as plain JSON values, for the strategy store."""
+    return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(c).items()}
+
+
+def criteria_from_dict(d: dict | None) -> sl.ScreenCriteria:
     d = d or {}
     return sl.ScreenCriteria(
         beta_min=d.get("beta_min"), beta_max=d.get("beta_max"),
@@ -56,25 +79,22 @@ def _criteria_from_dict(d: dict):
     )
 
 
-def weights_from_params(params: dict) -> dict:
-    """Rebuild {ticker: weight} from a saved PM strategy's stored params."""
+def picks_from_params(params: dict) -> tuple[pd.DataFrame, dict]:
+    """(selected companies, target weights) of a saved strategy, as of now.
+
+    Raises ``ValueError`` when the saved rules are not valid any more.
+    """
     params = params or {}
-    full_db = bool(params.get("full_db"))
-    universe = full_universe() if full_db else curated_universe()
-    if universe is None or universe.empty:
-        return {}
-    screen_src = universe
-    cap_sel = params.get("cap_sel") or []
-    if full_db and "cap_category" in universe.columns:
-        if cap_sel:
-            screen_src = screen_src[screen_src["cap_category"].isin(cap_sel)]
-        rank = {c: i for i, c in enumerate(CAP_ORDER)}
-        screen_src = screen_src.assign(
-            _caprank=screen_src["cap_category"].map(rank).fillna(99)
-        ).sort_values("_caprank")
-    try:
-        crit = _criteria_from_dict(params.get("criteria", {}))
-        picks = sl.screen_universe(screen_src, crit)
-    except Exception:  # noqa: BLE001 - a bad saved rule yields no trade, not a crash
-        return {}
-    return sl.build_weights(picks, params.get("weighting", "equal")) if not picks.empty else {}
+    universe = full_universe() if params.get("full_db") else measured_universe()
+    if universe.empty:
+        return universe, {}
+    picks = sl.screen_universe(by_cap_band(universe, params.get("cap_sel")),
+                               criteria_from_dict(params.get("criteria")))
+    if picks.empty:
+        return picks, {}
+    return picks, sl.build_weights(picks, params.get("weighting", "equal"))
+
+
+def weights_from_params(params: dict) -> dict:
+    """Target weights of a saved strategy; empty when nothing passes."""
+    return picks_from_params(params)[1]

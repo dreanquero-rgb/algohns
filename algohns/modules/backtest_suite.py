@@ -1,11 +1,10 @@
 """Module 3 — Advanced Backtesting & Portfolio Optimization Suite.
 
-Glue between three quant pillars:
+Two pillars:
 
 * **PyPortfolioOpt** — mean-variance / Black-Litterman / risk-parity optimizers.
-* **ffn / vectorbt** — battle-tested performance analytics (optional).
 * A self-contained pure-pandas metrics engine so Sharpe, Sortino, Calmar,
-  drawdown, alpha and beta are always available even without the extras.
+  drawdown, alpha and beta are always available even without PyPortfolioOpt.
 
 The public surface is intentionally small:
 
@@ -21,10 +20,9 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
-from ..core.utils import is_available, lazy_import, require, safe_ratio
+from ..core.utils import is_available, lazy_import, safe_ratio
 
 _pfopt = lazy_import("pypfopt", pip_name="PyPortfolioOpt", reason="optimize portfolios")
-_ffn = lazy_import("ffn", pip_name="ffn", reason="compute extended performance stats")
 
 TRADING_DAYS = 252
 
@@ -381,7 +379,7 @@ class Backtester:
 
         if not applied:
             raise ValueError(
-                "No rebalance produced usable weights — the lookback is "
+                "No rebalance produced usable weights: the lookback is "
                 "longer than the available history."
             )
 
@@ -424,20 +422,3 @@ class Backtester:
             return pd.Series(0.0, index=rets.index)
         series = pd.concat(out).sort_index()
         return series.reindex(rets.index).fillna(0.0)
-
-    # ----------------------------------------------------- ffn cross-check
-    def ffn_stats(self, equity: pd.Series) -> dict | None:
-        """Extended stats from the `ffn` library, if installed."""
-        if not is_available(_ffn):
-            return None
-        try:
-            stats = _ffn.core.PerformanceStats(equity)
-            return {
-                "cagr": round(float(stats.cagr), 6),
-                "sharpe": round(float(stats.daily_sharpe), 4),
-                "sortino": round(float(stats.daily_sortino), 4),
-                "max_drawdown": round(float(stats.max_drawdown), 6),
-                "calmar": round(float(stats.calmar), 4),
-            }
-        except Exception as exc:  # noqa: BLE001
-            return {"error": str(exc)}

@@ -3,7 +3,9 @@
 The screener does not care where a BTP came from, so each source is a
 `BondProvider` returning `ScreenerBond` rows:
 
-  * ``BorsaItalianaProvider`` — free MOT/EuroMOT scrape (the existing one)
+  * ``SovereignProvider``     — government bonds of 18 countries at live marks
+  * ``LSEGBundledProvider``   — archived snapshot of Italian comparables
+  * ``BorsaItalianaProvider`` — free MOT/EuroMOT scrape
   * ``RendimentiBtpProvider`` — free rendimentibtp.it scrape (all BTPs)
   * ``CsvImportProvider``     — a pasted/uploaded CSV (manual fallback)
   * ``SampleProvider``        — the bundled offline universe
@@ -324,7 +326,7 @@ class RendimentiBtpProvider:
     """
 
     key = "rendimentibtp"
-    label = "rendimentibtp.it — all BTPs"
+    label = "rendimentibtp.it: all BTPs"
 
     def __init__(self, url: str = RENDIMENTIBTP_URL, timeout: int = 25) -> None:
         self.url, self.timeout = url, timeout
@@ -377,7 +379,7 @@ class LSEGBundledProvider:
     """
 
     key = "lseg"
-    label = "Italian sovereign comparables (bundled)"
+    label = "Italian sovereign comparables (archive)"
 
     def available(self) -> bool:
         return bool(load_lseg_bundled())
@@ -387,6 +389,38 @@ class LSEGBundledProvider:
         if not bonds:
             raise RuntimeError("LSEG snapshot not bundled")
         return bonds
+
+
+class SovereignProvider:
+    """Real government bonds of 18 countries, valued at the live market.
+
+    Terms and archived closes come from the bond registry; IBKR quotes or the
+    Yahoo feed move them (see :mod:`algohns.modules.quotes`). ``market`` holds
+    where each bond's level comes from, so the table shows it row by row.
+    """
+
+    key = "sovereign"
+    label = "Government bonds, 18 countries (live marks)"
+
+    def available(self) -> bool:
+        return True
+
+    def fetch(self, markets: list[str] | None = None) -> list[ScreenerBond]:
+        from algohns.modules.quotes import live_market
+        from algohns.modules.sovereign_bonds import registry_date
+
+        today = max(date.today(), registry_date())
+        return [
+            ScreenerBond(
+                isin=m.bond.isin, name=m.bond.name, market=m.source,
+                country=m.bond.country, type="govt", price=round(m.price, 3),
+                coupon=m.bond.coupon, maturity=m.bond.maturity,
+                currency=m.bond.currency, freq=m.bond.freq,
+                quote_date=(m.bond.as_of if m.source == "SEED" and m.price == m.bond.price
+                            else today).isoformat(),
+            )
+            for m in live_market().bond_marks()
+        ]
 
 
 class SampleProvider:
@@ -402,6 +436,7 @@ class SampleProvider:
 
 def get_provider(key: str, **kwargs) -> BondProvider:
     registry = {
+        "sovereign": SovereignProvider,
         "lseg": LSEGBundledProvider,
         "borsa": BorsaItalianaProvider,
         "rendimentibtp": RendimentiBtpProvider,
@@ -414,14 +449,14 @@ def get_provider(key: str, **kwargs) -> BondProvider:
 
 
 def load_universe(
-    source: str = "rendimentibtp",
+    source: str = "sovereign",
     markets: list[str] | None = None,
     csv_payload: str | bytes | None = None,
 ) -> tuple[list[ScreenerBond], str]:
     """Load the universe from `source`, falling back to the sample set.
 
-    Returns (bonds, status) where status is ``live:<source>`` or ``sample``,
-    so the page can be honest about where the numbers came from.
+    Returns (bonds, status) where status is ``live:<source>`` when the source
+    answered and ``sample`` when the rows are the made-up ones.
     """
     kwargs = {"payload": csv_payload} if source == "csv" else {}
     try:
@@ -429,15 +464,16 @@ def load_universe(
         if prov.available():
             bonds = prov.fetch(markets)
             if bonds:
-                return bonds, f"live:{source}"
+                return bonds, "sample" if source == "sample" else f"live:{source}"
     except Exception as exc:  # noqa: BLE001 - any failure falls back
         log.info("provider %s failed: %s", source, exc)
     return load_sample(), "sample"
 
 
 SOURCE_LABELS = {
-    "lseg": "Italian sovereign comparables (bundled)",
-    "rendimentibtp": "rendimentibtp.it — all BTPs",
+    "sovereign": SovereignProvider.label,
+    "lseg": "Italian sovereign comparables (archive)",
+    "rendimentibtp": "rendimentibtp.it: all BTPs",
     "borsa": "Borsa Italiana (MOT/EuroMOT)",
     "csv": "Import CSV (paste/upload)",
     "sample": "Sample universe (offline)",

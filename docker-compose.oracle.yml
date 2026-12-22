@@ -1,8 +1,8 @@
 # Algohns on an Oracle Always-Free VM: private dashboard + 24/7 trader, one box.
 #
 # Both services share ONE named volume mounted at the strategy-store path, so the
-# strategies you save in the app are exactly the ones the trader runs — no
-# external database needed. Everything is paper-only.
+# strategies you save in the app are exactly the ones the trader runs, with no
+# external database. Everything is paper-only.
 #
 #   docker compose -f docker-compose.oracle.yml up -d --build
 #   docker compose -f docker-compose.oracle.yml logs -f trader
@@ -13,7 +13,7 @@ services:
   app:
     build: .
     command: streamlit run app.py --server.address=0.0.0.0 --server.port=8501
-    ports: ["8501:8501"]
+    network_mode: host        # port 8501, and IB Gateway at 127.0.0.1
     env_file: .env
     volumes:
       - algohns-cache:/app/algohns/data/cache
@@ -22,6 +22,7 @@ services:
   trader:
     build: .
     command: python -m algohns.workers.runner
+    network_mode: host
     env_file: .env
     volumes:
       - algohns-cache:/app/algohns/data/cache

@@ -94,11 +94,11 @@ def test_metrics_and_backtest():
 # ----------------------------------------------------------------- M1 screener
 def test_bond_screener_sample_universe():
     from algohns.modules.bond_data import BondScreener
+    from algohns.modules.bond_providers import load_universe
 
-    sc = BondScreener()
-    bonds, source = sc.load_universe()          # network blocked in CI -> sample
-    assert bonds and source in ("live", "sample")
-    df = sc.build_table(bonds, tax_key="IT_GOV_WHITELIST")
+    bonds, source = load_universe("sample")
+    assert bonds and source == "sample"
+    df = BondScreener().build_table(bonds, tax_key="IT_GOV_WHITELIST")
     assert not df.empty and {"ISIN", "NetYTM%", "YTM%", "ModDur"} <= set(df.columns)
     taxed = df.dropna(subset=["YTM%", "NetYTM%"])
     assert len(taxed) >= 5
@@ -144,18 +144,6 @@ def test_risk_profile_scoring_and_allocation():
     assert abs(sum(tilt.ticker_allocation.values()) - 1.0) < 1e-6
 
 
-# --------------------------------------------------------------------------- M4
-def test_supply_chain_regex_extraction():
-    from algohns.modules.supply_chain_graph import SupplyChainAnalyzer
-
-    text = ("Our largest customers include Verizon Communications Inc and AT&T Inc. "
-            "We rely on Taiwan Semiconductor Manufacturing Company as a supplier.")
-    rels = SupplyChainAnalyzer().extract_relationships("AAPL", text)
-    relations = {r.relation for r in rels}
-    assert "customer" in relations and "supplier" in relations
-    assert any("Verizon" in r.target for r in rels)
-
-
 # ------------------------------------------------------- charts & real data
 def test_chart_builders_produce_valid_figures():
     """Every chart builder must serialise (catches Plotly schema errors)."""
@@ -170,12 +158,10 @@ def test_chart_builders_produce_valid_figures():
         ch.hbar(["x", "y"], [1.5, 2.5], suffix="%"),
         ch.bar(["a", "b"], [1, -2], color_by_sign=True),
         ch.grouped_bar(pd.DataFrame({"P": [1, 2], "Q": [3, 4]}, index=["r1", "r2"])),
-        ch.stacked_bar(pd.DataFrame({"P": [1, 2], "Q": [3, 4]}, index=["r1", "r2"])),
         ch.scatter(pd.DataFrame({"x": [1, 2], "y": [3, 4], "n": ["a", "b"], "g": ["IT", "DE"]}),
                    "x", "y", "n", group="g"),
         ch.heatmap(df.corr()),
         ch.donut(["a", "b"], [0.6, 0.4]),
-        ch.waterfall(["r", "c", "n"], [10, -4, None], ["absolute", "relative", "total"]),
     ]
     for f in figs:
         assert f.to_json()          # full Plotly validation
@@ -189,9 +175,6 @@ def test_bundled_reference_data_is_real():
 
     const = rd.sp500_constituents()
     assert len(const) > 400 and {"Symbol", "GICS Sector", "CIK"} <= set(const.columns)
-    # real, verifiable CIKs
-    assert rd.cik_map()["AAPL"] == "0000320193"
-    assert rd.cik_map()["MSFT"] == "0000789019"
 
     hist = rd.spx_history()
     assert len(hist) > 1500 and hist.index.min().year <= 1875
@@ -200,7 +183,6 @@ def test_bundled_reference_data_is_real():
     y10 = rd.us10y()
     assert len(y10) > 700 and y10.index.min().year <= 1953
 
-    assert len(rd.spx_prices("1990-01-01")) > 300
 
 
 # ---------------------------------------------------- crash regressions (live)
@@ -241,16 +223,3 @@ def test_backtester_gives_clear_error_on_unusable_data():
     with pytest.raises(ValueError) as e2:
         Backtester(one_row).run({"AAA": 0.5, "BBB": 0.5})
     assert "history" in str(e2.value).lower()
-
-
-def test_supply_chain_map_is_rich():
-    """The curated map must be substantial, not a toy example."""
-    from algohns.modules.supply_chain_graph import SupplyChainAnalyzer, sample_results
-
-    res = sample_results()
-    an = SupplyChainAnalyzer()
-    g = an.build_graph(res)
-    assert len(res) >= 30, "at least 30 focal companies"
-    assert g.number_of_edges() >= 150, "at least 150 supply-chain links"
-    m = an.systemic_metrics(g)
-    assert m["top_systemic"] and m["nodes"] > 100

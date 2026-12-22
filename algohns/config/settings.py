@@ -122,14 +122,6 @@ class Settings:
         default_factory=lambda: _env_bool("ALGO_ALLOW_CODE_EXEC", False)
     )
 
-    # --- SEC EDGAR (Modules 4 & 5) ------------------------------------------
-    # The SEC requires a descriptive User-Agent with a contact email.
-    sec_user_agent: str = field(
-        default_factory=lambda: os.getenv(
-            "SEC_USER_AGENT", "Algohns Research contact@example.com"
-        )
-    )
-
     # --- Tax defaults (Module 1) --------------------------------------------
     default_tax_residence: str = field(
         default_factory=lambda: os.getenv("DEFAULT_TAX_RESIDENCE", "IT")
@@ -212,7 +204,6 @@ class Settings:
             "ALGO_STRATEGY": self.strategy_preset,
             "ALGO_REBALANCE_CRON": self.rebalance_cron,
             "ALGO_ALLOW_CODE_EXEC": str(self.allow_code_exec),
-            "SEC_USER_AGENT": self.sec_user_agent,
             "DEFAULT_TAX_RESIDENCE": self.default_tax_residence,
         }
 

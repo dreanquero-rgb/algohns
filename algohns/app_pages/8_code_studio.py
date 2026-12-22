@@ -19,7 +19,7 @@ from algohns.ui import header
 
 header(
     "Code Studio",
-    "Modifica i motori in Python come pagine VSCode — valida, esegui, salva, ripristina.",
+    "Modifica i motori in Python come pagine VSCode: valida, esegui, salva, ripristina.",
     "🧩 Developer",
 )
 
@@ -34,7 +34,7 @@ key = st.selectbox("Modulo motore", list(labels), format_func=lambda k: labels[k
 
 modified = cs.has_override(key)
 st.caption(
-    (f"🟡 **Modificato** — override attivo · `algohns/modules/{key}.py`"
+    (f"🟡 **Modificato:** override attivo · `algohns/modules/{key}.py`"
      if modified else
      f"⚪ Originale (come da repo) · `algohns/modules/{key}.py`"))
 
@@ -49,38 +49,38 @@ edited = st.text_area("Codice", value=cs.current_source(key), key=ed_key,
                       height=540, label_visibility="collapsed")
 
 b = st.columns(5)
-if b[0].button("💾 Salva", type="primary", use_container_width=True):
+if b[0].button("💾 Salva", type="primary", width="stretch"):
     ok, err = cs.save_override(key, edited)
     if ok:
         st.success("Salvato. Attivo al prossimo caricamento delle pagine che "
                    "usano questo motore.")
         st.rerun()
     else:
-        st.error(f"Non salvato — {err}")
+        st.error(f"Non salvato: {err}")
 
-if b[1].button("✓ Valida", use_container_width=True):
+if b[1].button("✓ Valida", width="stretch"):
     ok, err = cs.validate(edited)
     if ok:
         st.success("Sintassi OK.")
     else:
         st.error(err)
 
-if b[2].button("▶ Esegui (isolato)", use_container_width=True,
+if b[2].button("▶ Esegui (isolato)", width="stretch",
                disabled=not settings.allow_code_exec):
     try:
         mod = cs.load_module(key, source=edited)
         pub = [n for n in vars(mod) if not n.startswith("_")]
-        st.success(f"Caricato senza errori — {len(pub)} oggetti pubblici.")
+        st.success(f"Caricato senza errori: {len(pub)} oggetti pubblici.")
         st.code(", ".join(pub[:50]) or "(nessuno)")
     except Exception as exc:  # noqa: BLE001
         st.error(f"Errore di esecuzione: {type(exc).__name__}: {exc}")
 
-if b[3].button("↻ Ricarica", use_container_width=True,
+if b[3].button("↻ Ricarica", width="stretch",
                help="Scarta le modifiche non salvate in questo editor"):
     st.session_state[vkey] += 1  # fresh widget re-seeds from current source
     st.rerun()
 
-if modified and b[4].button("↩ Ripristina", use_container_width=True,
+if modified and b[4].button("↩ Ripristina", width="stretch",
                             help="Elimina l'override e torna al codice del repo"):
     cs.revert(key)
     st.session_state[vkey] += 1  # re-seed the editor from the shipped source

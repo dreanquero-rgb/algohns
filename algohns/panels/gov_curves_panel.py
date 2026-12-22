@@ -1,13 +1,12 @@
 """Global government-bond-curve panel.
 
-Extracted from the former standalone page so it can live inside the Bond Yield
-& Tax page. Rendered as ``render()`` — self-contained, with its own load gate so
-it never slows the screener that hosts it: the (possibly networked) curve fit
-runs only after the user opens this section and presses Load.
+Lives inside the Bond Yield & Tax page and is rendered by ``render()``. The
+curves come from the bond registry at live marks, which is quick; only the
+10-year history is downloaded (from FRED).
 """
 from __future__ import annotations
 
-from datetime import date
+import time
 
 import numpy as np
 import pandas as pd
@@ -18,10 +17,12 @@ from algohns.modules import gov_curves as gcv
 from algohns.ui import code_editor
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
-def _structures(allow_live: bool, settle: str):
-    curves, notes = gcv.load_term_structures(
-        allow_live=allow_live, settlement=date.fromisoformat(settle))
+_DEFAULT_MARKETS = ["US", "DE", "FR", "IT", "ES", "GB", "JP"]
+
+
+@st.cache_data(ttl=300, max_entries=4, show_spinner=False)
+def _structures(allow_live: bool, slot: int):
+    curves, notes = gcv.load_term_structures(allow_live=allow_live)
     packed = [{
         "code": c.code, "name": c.name, "instrument": c.instrument,
         "source": c.source, "as_of": c.as_of, "n": c.n_instruments,
@@ -44,30 +45,24 @@ def render() -> None:
     """Render the whole global-curves section (controls + sub-tabs)."""
     st.subheader("Global government bond curves")
     st.caption(
-        "BTP · Bund · OAT · Bonos · Gilt · Treasury · JGB on one axis — each a "
-        "**Nelson-Siegel fit** to real instrument quotes, not a line through the "
-        "nearest two bonds.")
+        "Eighteen markets on one axis, each a **Nelson-Siegel fit** through "
+        "real government bonds at their latest marks.")
 
-    ctrl = st.columns([1, 1, 1])
-    # Live is OFF by default so the tab always loads instantly from committed
-    # real snapshots (the Italian curve is bundled). Turning live on adds the
-    # multi-country FRED data; if that fetch fails it silently keeps the
-    # snapshots, so the tab can never end up showing nothing.
+    ctrl = st.columns([1, 1])
     allow_live = ctrl[0].toggle(
-        "Fetch live multi-country data (FRED)", value=False, key="gcv_live",
-        help="Off: instant, committed real snapshots. On: also pulls live 10y "
-             "benchmarks and the US curve from FRED (slower, needs network).")
-    settlement = ctrl[1].date_input("Settlement", value=date.today(),
-                                    key="gcv_settle")
-    if ctrl[2].button("↻ Refresh", key="gcv_load"):
+        "Live levels", value=True, key="gcv_live",
+        help="On: archived closes moved by IBKR or Yahoo quotes, and the 10-year "
+             "history from FRED. Off: committed data only, no network.")
+    if ctrl[1].button("↻ Refresh", key="gcv_load"):
         _structures.clear()
         _history.clear()
 
+    slot = int(time.time() // 60)
     try:
-        packed, notes = _structures(allow_live, settlement.isoformat())
+        packed, notes = _structures(allow_live, slot)
     except Exception as exc:  # noqa: BLE001 - never let a live failure blank the tab
-        packed, notes = _structures(False, settlement.isoformat())
-        notes = list(notes) + [f"Live fetch failed, showing snapshots ({exc})"]
+        packed, notes = _structures(False, slot)
+        notes = list(notes) + [f"Live levels failed, showing the archive ({exc})"]
     curves = [_as_curve(d) for d in packed]
 
     sub = st.tabs(["📐 Term structures", "🕰️ Benchmark history",
@@ -78,13 +73,10 @@ def render() -> None:
         if not curves:
             st.warning("No market has usable curve data yet.")
         else:
-            st.caption(
-                "Outliers are rejected with a MAD-based rule, which removes "
-                "inflation-linked paper (it quotes a *real* yield), stale quotes "
-                "and illiquid off-the-runs — all the same statistical problem.")
+            codes = [c.code for c in curves]
             chosen = st.multiselect(
-                "Markets", [c.code for c in curves],
-                default=[c.code for c in curves],
+                "Markets", codes,
+                default=[c for c in _DEFAULT_MARKETS if c in codes] or codes,
                 format_func=lambda c: f"{gcv.MARKETS[c].name} ({gcv.MARKETS[c].instrument})")
             shown = [c for c in curves if c.code in chosen]
 
@@ -103,7 +95,7 @@ def render() -> None:
                     frame = pd.DataFrame(fitted, index=grid)
                     frame.index.name = "Years to maturity"
                     st.plotly_chart(
-                        ch.line(frame, title="Government curves — Nelson-Siegel fits",
+                        ch.line(frame, title="Government curves (Nelson-Siegel fits)",
                                 height=420, yfmt=".2f"),
                         width="stretch")
 
@@ -113,14 +105,11 @@ def render() -> None:
                     format_func=lambda c: gcv.MARKETS[c].name)
                 focus = next(c for c in shown if c.code == focus_code)
                 if focus.fit is not None and not focus.points.empty:
-                    scatter_src = focus.points.assign(
-                        Instrument=gcv.MARKETS[focus_code].instrument)
                     st.plotly_chart(
-                        ch.scatter(scatter_src, x="years", y="yield",
-                                   label="Instrument", group="Instrument",
-                                   title=f"{focus.name} — quoted yields vs the fitted curve",
-                                   xtitle="Years to maturity", ytitle="Yield",
-                                   suffix="%", height=380),
+                        ch.fit_scatter(
+                            focus.points, focus.fitted_curve(), x="years", y="yield",
+                            title=f"{focus.name}: bond yields and the fitted curve",
+                            xtitle="Years to maturity", ytitle="Yield", suffix="%"),
                         width="stretch")
                     f = focus.fit
                     m = st.columns(5)
@@ -128,7 +117,8 @@ def render() -> None:
                     m[1].metric("Used in fit", f"{f.n_points:,}")
                     m[2].metric("Rejected as outliers", f"{f.n_dropped:,}")
                     m[3].metric("Fit error (RMSE)", f"{f.rmse * 100:.1f} bps")
-                    m[4].metric("Quotes as of", focus.as_of or "—")
+                    m[4].metric("Quotes as of", focus.as_of or "n/a",
+                                help=f"Source: {focus.source}")
 
                 st.markdown("**Nelson-Siegel factors**")
                 st.caption(
@@ -158,24 +148,19 @@ def render() -> None:
                                  hide_index=True)
 
         if notes:
-            with st.expander(f"⚠️ {len(notes)} market(s) without instrument-level data"):
+            with st.expander(f"⚠️ {len(notes)} note(s) on the data"):
                 for n in notes:
                     st.markdown(f"- {n}")
-                st.caption(
-                    "Export the same LSEG **Comparable Bonds** sheet for the "
-                    "market, run `python scripts/build_lseg_dataset.py <file.xlsx>` "
-                    "and commit the result — the market then appears here "
-                    "automatically.")
 
     # -------------------------------------------------------- benchmark history
     with sub[1]:
         st.subheader("10-year benchmark yields through time")
         st.caption(
-            "The same maturity, every major market, over decades — so the euro "
+            "The same maturity, every major market, over decades, so the euro "
             "crisis, the ZIRP years and the 2022 rate shock are all on one axis.")
         picks = st.multiselect(
             "Markets", list(gcv.FRED_BENCHMARK_10Y.keys()),
-            default=["IT", "DE", "FR", "ES", "GB", "US", "JP"],
+            default=_DEFAULT_MARKETS,
             format_func=lambda c: gcv.MARKETS[c].name)
         hist, status = _history(tuple(picks), allow_live)
 
@@ -183,13 +168,12 @@ def render() -> None:
             st.info("No benchmark history available.")
         else:
             if status.startswith("live:"):
-                st.success(f"🟢 Live data — {status.split(':', 1)[1].upper()}, "
+                st.success(f"🟢 {status.split(':', 1)[1].upper()}, "
                            f"{len(hist)} observations to {hist.index.max().date()}.")
             else:
                 st.warning(
-                    "🟡 Committed snapshot (live fetch unavailable from this "
-                    "host). On the deployed app the network is open and this "
-                    "refreshes itself.")
+                    "🟡 FRED does not answer from here, so only the bundled US "
+                    "series is shown.")
             yr = st.slider("From year", int(hist.index.year.min()),
                            int(hist.index.year.max()),
                            max(int(hist.index.year.min()), 1995))
@@ -221,7 +205,9 @@ def render() -> None:
             st.info("Load at least one curve first.")
         else:
             c1, c2 = st.columns(2)
-            bench = c1.selectbox("Benchmark market", [c.code for c in curves],
+            codes = [c.code for c in curves]
+            bench = c1.selectbox("Benchmark market", codes,
+                                 index=codes.index("DE") if "DE" in codes else 0,
                                  format_func=lambda c: gcv.MARKETS[c].name)
             tenor = c2.select_slider("Tenor (years)",
                                      [2.0, 5.0, 10.0, 20.0, 30.0], value=10.0)
@@ -237,13 +223,13 @@ def render() -> None:
                 st.plotly_chart(
                     ch.hbar(plot_src["Market"], plot_src[spread_col],
                             title=f"{tenor:g}y spread vs {gcv.MARKETS[bench].instrument}",
-                            height=340, value_fmt="{:.0f}", suffix=" bps",
+                            height=460, value_fmt="{:.0f}", suffix=" bps",
                             color_by_sign=True),
                     width="stretch")
 
             st.markdown("**Curve shape**")
             st.caption(
-                "2s10s is the slope quoted as a cycle signal — a negative reading "
+                "2s10s is the slope quoted as a cycle signal: a negative reading "
                 "(inversion) has preceded most post-war US recessions.")
             shape = []
             for c in curves:
@@ -255,7 +241,8 @@ def render() -> None:
                     "30y %": None if mt["30y"] is None else round(mt["30y"], 3),
                     "2s10s bps": None if mt["2s10s"] is None else round(mt["2s10s"] * 100, 1),
                     "10s30s bps": None if mt["10s30s"] is None else round(mt["10s30s"] * 100, 1),
-                    "Inverted": "yes" if mt["inverted"] else "no",
+                    "Inverted": (None if mt["inverted"] is None
+                                 else "yes" if mt["inverted"] else "no"),
                 })
             shape_df = pd.DataFrame(shape)
             st.dataframe(shape_df, width="stretch", hide_index=True)
@@ -263,8 +250,8 @@ def render() -> None:
             if len(slopes) > 1:
                 st.plotly_chart(
                     ch.hbar(slopes["Market"], slopes["2s10s bps"],
-                            title="2s10s slope (bps) — negative = inverted",
-                            height=320, value_fmt="{:.0f}", suffix=" bps",
+                            title="2s10s slope (bps), negative = inverted",
+                            height=460, value_fmt="{:.0f}", suffix=" bps",
                             color_by_sign=True),
                     width="stretch")
 
@@ -272,11 +259,11 @@ def render() -> None:
     with sub[3]:
         st.subheader("Edit & run the curve engine")
         seed = (
-            "# `gcv` (government-curve engine) plus pd / np are available — no\n"
+            "# `gcv` (government-curve engine) plus pd / np are available, no\n"
             "# imports. load_term_structures returns (curves, notes); each curve\n"
             "# has .yield_at(years), .fit and .code. Set `result` to display it.\n\n"
             "curves, notes = gcv.load_term_structures(allow_live=False)\n"
-            "result = {c.code: round(c.yield_at(10.0) or 0.0, 4) for c in curves}\n"
+            "result = {c.code: c.yield_at(10.0) for c in curves}\n"
             "print(f'{len(curves)} curves, 10y yields:')\n"
         )
 
@@ -285,10 +272,10 @@ def render() -> None:
 
         def _render_curve(result):
             if isinstance(result, dict) and result:
-                ser = pd.Series(result, dtype=float).sort_values(ascending=False)
+                ser = pd.Series(result, dtype=float).dropna().sort_values(ascending=False)
                 st.plotly_chart(
-                    ch.hbar(ser.index, ser.values * 100,
-                            title="Result by market", height=320,
+                    ch.hbar(ser.index, ser.values,
+                            title="Result by market", height=460,
                             value_fmt="{:.2f}", suffix="%"),
                     width="stretch")
                 st.dataframe(

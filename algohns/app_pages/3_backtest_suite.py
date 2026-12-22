@@ -1,5 +1,7 @@
-"""Streamlit page — Module 3: Universe Explorer + Backtesting & Optimization."""
+"""Streamlit page, Module 3: Universe Explorer + Backtesting & Optimization."""
 from __future__ import annotations
+
+from datetime import date
 
 import numpy as np
 import pandas as pd
@@ -12,6 +14,12 @@ from algohns.modules import backtest_suite as bt_mod
 from algohns.modules.backtest_suite import Backtester, PortfolioOptimizer, compute_metrics
 from algohns.modules.reference_data import spx_history
 from algohns.ui import code_editor, code_panel, dependency_notice, header
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _long_history() -> pd.DataFrame:
+    return spx_history(live=True)
+
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _universe_options(asset_class: str) -> dict:
@@ -109,32 +117,28 @@ with tab_universe:
     universe_explorer_panel()
 
 with tab_backtest:
-    # Easier than typing tickers: pull them from the confirmed Strategy Lab
-    # strategy or the Universe Explorer selection (both land in session_state).
-    imp = st.columns([2, 2, 3])
+    # Easier than typing tickers: the confirmed Strategy Lab strategy, or the
+    # Universe Explorer selection, which arrives here by itself when sent.
     strat_w = st.session_state.get("risk_profile_override")
-    if imp[0].button("⬇️ Import confirmed strategy",
+    if st.button("⬇️ Import confirmed strategy",
                      disabled=not strat_w,
                      help="Fill the universe from the strategy you confirmed in "
                           "Alpaca Auto-Trading → Strategy Lab."):
         st.session_state["bt_tickers"] = " ".join(sorted(strat_w))
         st.rerun()
-    if imp[1].button("⬇️ Import Universe Explorer selection",
-                     disabled=not st.session_state.get("bt_tickers"),
-                     help="Use the tickers you sent from the Universe Explorer tab."):
-        st.rerun()
 
     default_tickers = st.session_state.get("bt_tickers", "AAPL MSFT NVDA AMZN GOOGL JPM XOM")
-    c1, c2, c3 = st.columns([2, 1, 1])
+    c1, c3 = st.columns([3, 1])
     tickers = c1.text_input("Universe (space/comma separated)", value=default_tickers)
-    source = c2.selectbox("Data source", ["yfinance", "stooq (to 1990s)"])
     method = c3.selectbox("Optimizer",
                           ["max_sharpe", "min_volatility", "risk_parity", "equal_weight", "black_litterman"])
     c4, c5, c6 = st.columns(3)
-    if source.startswith("stooq"):
-        start = c4.text_input("Start date (YYYY-MM-DD)", value="1995-01-01"); period = "max"
-    else:
-        period = c4.selectbox("History", ["1y", "2y", "5y", "10y", "max"], index=2); start = None
+    since = "since a date"
+    period, start = c4.selectbox("History", ["1y", "2y", "5y", "10y", "max", since],
+                                 index=2), None
+    if period == since:
+        start = c4.date_input("From", value=date(1995, 1, 3),
+                              min_value=date(1970, 1, 1)).isoformat()
     benchmark = c5.text_input("Benchmark", value="SPY")
     rebalance = c6.selectbox("Rebalance", ["Q", "M", "Y", "none"], index=0)
 
@@ -156,10 +160,9 @@ with tab_backtest:
 
     if st.button("Run optimization & backtest", type="primary"):
         md = get_market_data()
-        src = "stooq" if source.startswith("stooq") else "yfinance"
         try:
             with st.spinner("Downloading prices…"):
-                prices = md.history(tickers, period=period, source=src, start=start)
+                prices = md.history(tickers, period=period, start=start)
             # Flag tickers that returned no data, but keep going with the rest.
             requested = [t.strip().upper() for t in tickers.replace(",", " ").split()
                          if t.strip()]
@@ -167,18 +170,18 @@ with tab_backtest:
             missing = [t for t in requested if t not in found]
             if missing:
                 st.warning("No price data for: " + ", ".join(missing)
-                           + " — backtesting on the remaining "
+                           + ". Backtesting on the remaining "
                            f"{len(found)} ticker(s).")
             if prices.empty or prices.shape[1] < 2:
                 st.error("Not enough price data to backtest (need at least 2 valid "
-                         "tickers; the network may be blocked here — works on deploy).")
+                         "tickers). Yahoo Finance may be unreachable from here.")
                 st.stop()
             optimizer = PortfolioOptimizer(prices)
             weights = optimizer.optimize(method)
             expected = optimizer.expected_performance(weights)
             bench_px = None
             try:
-                bench_px = md.history(benchmark, period=period, source=src, start=start).iloc[:, 0]
+                bench_px = md.history(benchmark, period=period, start=start).iloc[:, 0]
             except Exception:  # noqa: BLE001
                 pass
             bt = Backtester(prices)
@@ -243,7 +246,7 @@ with tab_backtest:
                                     title="Rolling 1-year Sharpe ratio", height=300),
                             width="stretch")
 
-        st.caption(f"Data source: {src} · {len(result.equity_curve)} trading days "
+        st.caption(f"Data source: Yahoo Finance · {len(result.equity_curve)} trading days "
                    f"({result.equity_curve.index.min().date()} → {result.equity_curve.index.max().date()})")
         with st.expander("Full metrics + VaR / CVaR"):
             st.json(result.summary())
@@ -252,12 +255,13 @@ with tab_backtest:
 # TAB 3 — REAL LONG HISTORY (bundled dataset, works offline)
 # =============================================================================
 with tab_history:
-    hist = spx_history()
+    hist = _long_history()
     if hist.empty:
         st.info("Long-history dataset not bundled.")
     else:
-        st.caption(f"Real S&P 500 dataset bundled with the repo — {len(hist)} monthly "
-                   f"observations, {hist.index.min().date()} → {hist.index.max().date()}.")
+        st.caption(f"S&P 500, {len(hist)} monthly averages from "
+                   f"{hist.index.min():%B %Y} to {hist.index.max():%B %Y} (Shiller "
+                   "dataset, latest months from Yahoo Finance).")
         start_year = st.slider("From year", int(hist.index.year.min()),
                                int(hist.index.year.max()) - 1, 1990)
         h = hist[hist.index.year >= start_year]
@@ -269,7 +273,9 @@ with tab_history:
         k[1].metric("CAGR", f"{((1+total)**(1/yrs)-1)*100:.2f}%")
         k[2].metric("Years", f"{yrs:.0f}")
         if "PE10" in h and h["PE10"].gt(0).any():
-            k[3].metric("CAPE (PE10) today", f"{h['PE10'][h['PE10']>0].iloc[-1]:.1f}")
+            cape = h["PE10"][h["PE10"] > 0]
+            k[3].metric(f"CAPE (PE10), {cape.index[-1]:%b %Y}", f"{cape.iloc[-1]:.1f}",
+                        help="Last month in the Shiller dataset.")
 
         st.plotly_chart(ch.line(h[["SP500"]].rename(columns={"SP500": "S&P 500"}),
                                 title=f"S&P 500 index since {start_year} (log scale)",
@@ -308,7 +314,7 @@ with tab_code:
     st.subheader("Edit & run a backtest")
     _bt_seed = (
         "# Backtester, PortfolioOptimizer, compute_metrics, get_market_data and\n"
-        "# pd / np are already available — no imports needed. Set `result` to a\n"
+        "# pd / np are already available: no imports needed. Set `result` to a\n"
         "# BacktestResult to display it.\n\n"
         "prices = get_market_data().history('AAPL MSFT NVDA JPM XOM', period='5y')\n"
         "weights = PortfolioOptimizer(prices).optimize('max_sharpe')\n"
@@ -354,7 +360,7 @@ with tab_code:
     st.divider()
     st.subheader("Backtest engine source")
     st.caption(
-        "The whole backtester, pulled live with `inspect` — what is shown is what "
+        "The whole backtester, pulled live with `inspect`: what is shown is what "
         "ran. Two things worth pointing a reviewer at: `run_walk_forward` "
         "re-optimises at each rebalance using only data available at that date "
         "(so the equity curve is causal, not fitted in hindsight), and "
@@ -367,7 +373,7 @@ with tab_code:
          ("Optimizer", PortfolioOptimizer),
          ("Metrics", compute_metrics),
          ("Full module", bt_mod)],
-        title="Backtesting & optimization — full source",
+        title="Backtesting & optimization: full source",
         intro="Tabs isolate the pieces; the last tab is the entire module.",
         expanded=True, filename="algohns_backtest.py",
     )

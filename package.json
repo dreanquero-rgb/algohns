@@ -2,7 +2,7 @@
   "name": "algohns-v11",
   "version": "11.0.0",
   "private": true,
-  "description": "Algohns — Alpaca Paper trading and quant research platform",
+  "description": "Algohns redirect Worker: forwards workers.dev to the Streamlit app",
   "scripts": {
     "deploy": "wrangler deploy --name algohns",
     "check": "node --check _worker.js"

@@ -1,4 +1,4 @@
-"""Price history for every module (Yahoo Finance, Stooq for the long past).
+"""Price history for every module, from Yahoo Finance.
 
 Results are cached on disk to keep the dashboard snappy and avoid hammering the
 providers. How long a cached result stays valid depends on the bar size: minute
@@ -19,8 +19,6 @@ from ..config import get_settings
 from .utils import lazy_import, require
 
 _yf = lazy_import("yfinance", pip_name="yfinance", reason="download market prices")
-_pdr = lazy_import("pandas_datareader.data", pip_name="pandas-datareader",
-                   reason="download long history from Stooq (back to the 1990s)")
 
 #: How long a cached download stays valid, by bar size (seconds).
 _CACHE_TTL_SECONDS = {"1m": 45, "2m": 90, "5m": 120, "15m": 300, "30m": 300,
@@ -44,24 +42,54 @@ def yahoo_symbol(ticker: str) -> str:
 
 
 def download_close(tickers: list[str], *, period: str, interval: str,
-                   auto_adjust: bool = True) -> pd.DataFrame:
-    """Close prices straight from Yahoo, columns spelled as in ``tickers``."""
+                   auto_adjust: bool = True, start: str | None = None) -> pd.DataFrame:
+    """Close prices straight from Yahoo, columns spelled as in ``tickers``.
+
+    ``start`` (YYYY-MM-DD) replaces ``period`` when given.
+    """
     yf = require(_yf)
     names = {yahoo_symbol(t): t for t in tickers}
     raw = yf.download(
-        tickers=list(names), period=period, interval=interval,
+        tickers=list(names), interval=interval,
+        **({"start": start} if start else {"period": period}),
         auto_adjust=auto_adjust, progress=False, group_by="column", threads=True,
     )
     return MarketData._extract_close(raw, list(names)).rename(columns=names)
 
 
+
+def yahoo_quotes(tickers: list[str]) -> dict[str, dict]:
+    """Yahoo's quote record (price, bid, ask, market cap, ...) per ticker.
+
+    One request covers 200 symbols. Symbols Yahoo does not know are left out.
+    """
+    require(_yf)
+    from yfinance.data import YfData       # carries the cookie and crumb
+
+    names = {yahoo_symbol(t): t for t in tickers}
+    symbols, out = list(names), {}
+    for i in range(0, len(symbols), 200):
+        resp = YfData().get("https://query1.finance.yahoo.com/v7/finance/quote",
+                            params={"symbols": ",".join(symbols[i:i + 200])})
+        resp.raise_for_status()
+        for row in resp.json()["quoteResponse"]["result"]:
+            if row.get("symbol") in names:
+                out[names[row["symbol"]]] = row
+    return out
+
+
 class MarketData:
-    """Price and fundamentals provider with a simple parquet disk cache."""
+    """Price history with a simple parquet disk cache."""
 
     def __init__(self, cache_dir: Path | None = None) -> None:
         settings = get_settings()
         self.cache_dir = cache_dir or settings.cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        # Expired entries are never read again; drop them so that a machine
+        # running for months does not fill its disk.
+        for old in self.cache_dir.glob("px_*.parquet"):
+            if time.time() - old.stat().st_mtime > 86_400:
+                old.unlink(missing_ok=True)
 
     # ------------------------------------------------------------------ cache
     def _cache_path(self, key: str) -> Path:
@@ -99,26 +127,22 @@ class MarketData:
         period: str = "5y",
         interval: str = "1d",
         auto_adjust: bool = True,
-        source: str = "yfinance",
         start: str | None = None,
     ) -> pd.DataFrame:
         """Return adjusted close prices as a DataFrame (columns = tickers).
 
-        ``source='stooq'`` fetches long history (often back to the 1990s) via
-        pandas-datareader; ``start`` (YYYY-MM-DD) bounds it.
+        ``start`` (YYYY-MM-DD) asks for everything since that day instead of a
+        ``period``; many US stocks go back to the 1980s.
         """
         tickers = self._normalize(tickers)
-        if source == "stooq":
-            return self._history_stooq(tickers, start or "1990-01-01")
-
-        key = f"{'|'.join(sorted(tickers))}:{period}:{interval}:{auto_adjust}"
+        key = f"{'|'.join(sorted(tickers))}:{start or period}:{interval}:{auto_adjust}"
         path = self._cache_path(key)
         cached = self._read_cache(path, cache_ttl(interval))
         if cached is not None:
             return cached
 
         prices = download_close(tickers, period=period, interval=interval,
-                                auto_adjust=auto_adjust)
+                                auto_adjust=auto_adjust, start=start)
         prices = prices.dropna(how="all").ffill().dropna(how="all")
         self._write_cache(path, prices)
         return prices
@@ -136,26 +160,6 @@ class MarketData:
             if len(tickers) == 1:
                 close.columns = tickers
         return close
-
-    def _history_stooq(self, tickers: list[str], start: str) -> pd.DataFrame:
-        """Long-history close prices from Stooq (data back to the 1990s)."""
-        pdr = require(_pdr)
-        key = f"stooq:{'|'.join(sorted(tickers))}:{start}"
-        path = self._cache_path(key)
-        cached = self._read_cache(path)
-        if cached is not None:
-            return cached
-        frames = {}
-        for t in tickers:
-            try:
-                df = pdr.DataReader(t, "stooq", start=start)
-                if not df.empty and "Close" in df:
-                    frames[t] = df["Close"].sort_index()
-            except Exception:  # noqa: BLE001
-                continue
-        prices = pd.DataFrame(frames).dropna(how="all").ffill().dropna(how="all")
-        self._write_cache(path, prices)
-        return prices
 
 
 @lru_cache(maxsize=1)

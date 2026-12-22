@@ -41,9 +41,6 @@ __all__ = [
     "sample_events",
 ]
 
-TRADING_DAYS_PER_YEAR = 252
-
-
 class EventCategory(str, Enum):
     GEOPOLITICAL = "geopolitical"
     HEALTH = "health"

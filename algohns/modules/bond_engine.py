@@ -29,7 +29,6 @@ import numpy as np
 
 from ..core.utils import lazy_import, safe_ratio
 
-_scipy_opt = lazy_import("scipy.optimize", pip_name="scipy", reason="solve yields precisely")
 _ql = lazy_import("QuantLib", pip_name="QuantLib", reason="cross-check bond math with QuantLib")
 
 
@@ -55,36 +54,36 @@ class TaxProfile:
 # Registry of common European regimes. Rates are indicative and configurable.
 TAX_PROFILES: dict[str, TaxProfile] = {
     "IT_GOV_WHITELIST": TaxProfile(
-        "Italy — Government / White-list (12.5%)",
+        "Italy: Government / White-list (12.5%)",
         coupon_rate=0.125,
         capital_gain_rate=0.125,
         note="BTP, BOT, CCT and white-list sovereign bonds (e.g. Bund, OAT, Bonos).",
     ),
     "IT_CORPORATE": TaxProfile(
-        "Italy — Corporate / Other (26%)",
+        "Italy: Corporate / Other (26%)",
         coupon_rate=0.26,
         capital_gain_rate=0.26,
         note="Corporate bonds and non white-list issuers.",
     ),
     "IT_SUPRANATIONAL": TaxProfile(
-        "Italy — Supranational (12.5%)",
+        "Italy: Supranational (12.5%)",
         coupon_rate=0.125,
         capital_gain_rate=0.125,
         note="World Bank, EIB, BEI and similar supranational issuers.",
     ),
     "DE_ABGELTUNGSTEUER": TaxProfile(
-        "Germany — Abgeltungsteuer (26.375%)",
+        "Germany: Abgeltungsteuer (26.375%)",
         coupon_rate=0.26375,
         capital_gain_rate=0.26375,
         note="Flat rate incl. Solidaritätszuschlag (church tax excluded).",
     ),
     "FR_PFU": TaxProfile(
-        "France — PFU / Flat Tax (30%)",
+        "France: PFU / Flat Tax (30%)",
         coupon_rate=0.30,
         capital_gain_rate=0.30,
         note="Prélèvement Forfaitaire Unique.",
     ),
-    "GROSS": TaxProfile("Gross — no tax", 0.0, 0.0, note="Pre-tax reference."),
+    "GROSS": TaxProfile("Gross: no tax", 0.0, 0.0, note="Pre-tax reference."),
 }
 
 
@@ -421,9 +420,3 @@ def _days_in_month(year: int, month: int) -> int:
     else:
         nxt = date(year, month + 1, 1)
     return (nxt - timedelta(days=1)).day
-
-
-# Convenience façade -----------------------------------------------------------
-def analyse_bond(bond: Bond, tax_key: str = "IT_GOV_WHITELIST") -> BondAnalytics:
-    """One-shot helper used by the dashboard."""
-    return BondEngine().analyse(bond, tax_key=tax_key)

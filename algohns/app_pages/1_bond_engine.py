@@ -1,8 +1,7 @@
-"""Streamlit page — Module 1: European Bond Screener & Multi-Tax Yield Engine."""
+"""Streamlit page, Module 1: European Bond Screener & Multi-Tax Yield Engine."""
 from __future__ import annotations
 
-import math
-
+import time
 from datetime import date
 
 import pandas as pd
@@ -20,26 +19,43 @@ from algohns.modules.bond_data import (
 from algohns.modules.bond_providers import SOURCE_LABELS, load_universe
 from algohns.modules.bond_engine import TAX_PROFILES, Bond, BondEngine
 from algohns.modules.reference_data import us10y
+from algohns.modules.sovereign_bonds import registry_date
 from algohns.panels import gov_curves_panel as gcpanel
 from algohns.ui import dependency_notice, header
 
 header(
-    "European Bond Screener & Multi-Tax Engine",
-    "Net yield, duration and convexity on BTPs · Bunds · OATs · Bonos · Eurobonds.",
+    "Bond Screener & Multi-Tax Engine",
+    "Net yield, duration and convexity on real government bonds of 18 countries.",
     badge="Module 1",
 )
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
-def _universe(source: str, markets: tuple[str, ...], csv_payload: str | None):
+# Seconds before a source is read again: live marks move every minute, a
+# scraped page is fetched at most twice an hour.
+_REFRESH_S = {"sovereign": 60}
+_MARK_LABELS = {
+    "IBKR": "Interactive Brokers", "LIVE": "Yahoo yields", "ETF": "Yahoo bond ETFs",
+    "ETF+RISK": "Yahoo ETFs + spread model", "FX": "Yahoo currencies",
+    "SEED": "archived close",
+}
+
+
+@st.cache_data(ttl=1800, max_entries=16, show_spinner=False)
+def _universe(source: str, markets: tuple[str, ...], csv_payload: str | None,
+              slot: int):
     return load_universe(source, list(markets), csv_payload)
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=1800, max_entries=16, show_spinner=False)
 def _table(source: str, markets: tuple[str, ...], tax_key: str,
-           csv_payload: str | None) -> tuple[pd.DataFrame, str]:
-    bonds, status = _universe(source, markets, csv_payload)
+           csv_payload: str | None, slot: int) -> tuple[pd.DataFrame, str]:
+    bonds, status = _universe(source, markets, csv_payload, slot)
     return BondScreener().build_table(bonds, tax_key=tax_key), status
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _us10y() -> pd.Series:
+    return us10y(live=True)
 
 
 tab_screener, tab_curve, tab_calc, tab_gcurves = st.tabs(
@@ -55,10 +71,10 @@ with tab_screener:
     source = top[0].selectbox(
         "Data source", list(SOURCE_LABELS.keys()), index=0,
         format_func=lambda k: SOURCE_LABELS[k],
-        help="LSEG is a bundled real snapshot of Italian sovereigns (with an "
-             "LSEG-yield cross-check column). rendimentibtp.it covers all "
-             "BTPs; Borsa Italiana covers MOT/EuroMOT; CSV is the manual "
-             "fallback when a site is unreachable.",
+        help="Government bonds: 169 real securities at live marks. Italian "
+             "comparables: a dated archive with the vendor's own yields as a "
+             "cross-check. rendimentibtp.it covers all BTPs, Borsa Italiana "
+             "covers MOT/EuroMOT, CSV is for your own list.",
     )
     markets = top[1].multiselect(
         "Markets", list(MOT_LISTS.keys()), default=list(MOT_LISTS.keys()),
@@ -75,7 +91,7 @@ with tab_screener:
     if source == "csv":
         up = st.file_uploader(
             "Upload a bond CSV (columns: name/ISIN, price, coupon, "
-            "maturity — English or Italian headers)", type=["csv", "txt"],
+            "maturity; English or Italian headers)", type=["csv", "txt"],
         )
         pasted = st.text_area(
             "…or paste the CSV here", height=120,
@@ -91,29 +107,41 @@ with tab_screener:
 
     try:
         df, source_status = _table(source, tuple(markets) or tuple(MOT_LISTS.keys()),
-                                   tax_key, csv_payload)
+                                   tax_key, csv_payload,
+                                   int(time.time() // _REFRESH_S.get(source, 1800)))
     except Exception as exc:  # noqa: BLE001
         dependency_notice(exc); st.stop()
 
-    # Keep only Italian state bonds by default — municipals (Torino, Foggia),
-    # corporates and foreign govvies are not what this screener is about.
-    sov_only = st.checkbox(
-        "Italian sovereigns only (BTP/BOT/CCT/CTZ)", value=True,
-        help="Drops municipal issuers (Città di Torino, Comune di Foggia …), "
-             "corporates and foreign government bonds.")
-    if sov_only:
+    # The multi-country source holds nothing but government bonds.
+    if source != "sovereign" and st.checkbox(
+            "Italian sovereigns only (BTP/BOT/CCT/CTZ)", value=True,
+            help="Drops municipal issuers (Città di Torino, Comune di Foggia …), "
+                 "corporates and foreign government bonds."):
         df = italian_sovereigns_only(df)
 
-    if source_status.startswith("live:"):
-        st.success(f"🟢 Live data — {len(df)} instruments.")
-    elif source == "csv":
-        st.success(f"🟢 CSV imported — {len(df)} instruments.")
-    else:
+    if source_status == "sample":
         st.warning(
-            "🟡 Sample universe: the selected source is not reachable from "
-            "here. On the live deployment it loads the live list "
-            "automatically; otherwise use “Import CSV”."
-        )
+            "🟡 Sample universe with made-up bonds"
+            + ("." if source == "sample" else
+               ": the selected source does not answer from here. Use the "
+               "government bonds source or “Import CSV”."))
+    elif source == "sovereign":
+        by_mark = df["Mkt"].value_counts()
+        archived = int(by_mark.get("SEED", 0))
+        text = f"{len(df)} government bonds. Levels from: " + ", ".join(
+            f"{_MARK_LABELS.get(k, k)} ({n})" for k, n in by_mark.items()) + "."
+        if archived == len(df):
+            st.warning("🟡 " + text + " Live prices have not arrived yet; "
+                       "press Refresh in a few seconds.")
+        else:
+            st.success("🟢 " + text)
+    elif source == "lseg":
+        st.info(f"📁 Archive of {df['QuoteDate'].max()}: {len(df)} instruments, "
+                "priced on their quote date.")
+    elif source == "csv":
+        st.success(f"🟢 CSV imported: {len(df)} instruments.")
+    else:
+        st.success(f"🟢 {SOURCE_LABELS[source]}: {len(df)} instruments.")
     if df.empty:
         st.info("No instruments loaded."); st.stop()
 
@@ -126,7 +154,7 @@ with tab_screener:
             st.error(
                 f"None of the {len(df)} instruments has a readable maturity "
                 "date, so yields and duration cannot be computed. The source "
-                "page's date format has probably changed — the rows are still "
+                "page's date format has probably changed; the rows are still "
                 "listed below."
             )
         elif no_maturity:
@@ -168,10 +196,12 @@ with tab_screener:
         "YTM%": st.column_config.NumberColumn("Gross YTM", format="%.3f%%"),
         "NetYTM%": st.column_config.NumberColumn("Net YTM", format="%.3f%%"),
         "Curr.Yield%": st.column_config.NumberColumn("Curr.Yield", format="%.2f%%"),
+        "Mkt": st.column_config.TextColumn(
+            "Source", help="Where the level of this row comes from."),
         "Price": st.column_config.NumberColumn(format="%.2f"),
         "ModDur": st.column_config.NumberColumn("Mod.Dur", format="%.2f"),
         "Years": st.column_config.NumberColumn(format="%.1f"),
-        # Reference cross-check columns (present only for the bundled source).
+        # Reference cross-check columns (present only for the archive source).
         "LSEG Yld%": st.column_config.NumberColumn("Ref Yld", format="%.3f%%"),
         "LSEG ModDur": st.column_config.NumberColumn("Ref Mod.Dur", format="%.2f"),
         "G-Spread": st.column_config.NumberColumn("G-Spread", format="%.1f bps"),
@@ -187,14 +217,19 @@ with tab_screener:
                  height=430, column_config=col_cfg)
     st.download_button("⬇️ Download CSV", view.to_csv(index=False).encode(),
                        file_name="algohns_bond_screener.csv", mime="text/csv")
-    st.caption(f"Tax profile: {TAX_PROFILES[tax_key].name} — {TAX_PROFILES[tax_key].note}")
+    st.caption(f"Tax profile: {TAX_PROFILES[tax_key].name}. {TAX_PROFILES[tax_key].note}")
     if source == "lseg":
-        qd = view["QuoteDate"].dropna() if "QuoteDate" in view.columns else None
-        asof = f" · quotes to {qd.max()}" if qd is not None and not qd.empty else ""
         st.caption(
-            "📉 Real snapshot of Italian sovereign comparables"
-            f"{asof}. The **YTMΔ vs ref** column cross-checks our ICMA engine "
-            "against the reference bid yield — the engine stays authoritative."
+            "The **YTMΔ vs ref** column cross-checks our ICMA engine against "
+            "the vendor's bid yield. Our engine's number is the one used."
+        )
+    elif source == "sovereign":
+        st.caption(
+            "Terms and closing prices of 21 Dec 2026 from Bigdata.com, moved by "
+            "live quotes. Only rows marked IBKR are direct quotes of that bond; "
+            "the others follow the yield, ETF or currency of their market. "
+            "Taxes ignore exchange-rate gains and losses."
+            .replace("21 Dec 2026", registry_date().strftime("%d %b %Y"))
         )
 
 # =============================================================================
@@ -219,13 +254,13 @@ with tab_curve:
             # --- Yield curve: net YTM vs maturity ----------------------------
             st.plotly_chart(
                 ch.scatter(sane, x="Years", y="NetYTM%", label="Name", group=group,
-                           title="Yield curve — net YTM by maturity",
+                           title="Yield curve: net YTM by maturity",
                            xtitle="Years to maturity", ytitle="Net YTM", suffix="%"),
                 width="stretch",
             )
             if dropped:
                 st.caption(f"{dropped} instrument(s) off-scale (near-maturity or "
-                           "stale quote) hidden from the charts — still in the table.")
+                           "stale quote) hidden from the charts: still in the table.")
 
             c1, c2 = st.columns(2)
             # --- Top net yields (direct-labelled bars) ------------------------
@@ -245,14 +280,14 @@ with tab_curve:
                 cmp_df = cmp_src.set_index("Short")[["YTM%", "NetYTM%"]].rename(
                     columns={"YTM%": "Gross YTM", "NetYTM%": "Net YTM"})
                 st.plotly_chart(
-                    ch.grouped_bar(cmp_df, title="Tax drag — gross vs net YTM", height=380),
+                    ch.grouped_bar(cmp_df, title="Tax drag: gross vs net YTM", height=380),
                     width="stretch",
                 )
 
             # --- Duration vs yield (risk/return of the bond book) -------------
             st.plotly_chart(
                 ch.scatter(sane, x="ModDur", y="NetYTM%", label="Name", group=group,
-                           title="Risk vs reward — modified duration vs net YTM",
+                           title="Risk vs reward: modified duration vs net YTM",
                            xtitle="Modified duration", ytitle="Net YTM", suffix="%", height=380),
                 width="stretch",
             )
@@ -266,7 +301,7 @@ with tab_curve:
                 # Real reference bid-yield curve.
                 st.plotly_chart(
                     ch.scatter(lm, x="Years", y="LSEG Yld%", label="Name", group="Type",
-                               title="Bid-yield curve — Italian sovereigns (real)",
+                               title="Bid-yield curve: Italian sovereigns (real)",
                                xtitle="Years to maturity", ytitle="Bid yield", suffix="%"),
                     width="stretch",
                 )
@@ -278,7 +313,7 @@ with tab_curve:
                         cross = cross[cross["YTMΔ(bps)"].abs() <= 100]
                     st.plotly_chart(
                         ch.scatter(cross, x="LSEG Yld%", y="YTM%", label="Name", group="Type",
-                                   title="Cross-check — engine YTM vs reference (45° = agreement)",
+                                   title="Cross-check: engine YTM vs reference (45° = agreement)",
                                    xtitle="Reference bid yield", ytitle="Engine gross YTM",
                                    suffix="%", height=380),
                         width="stretch",
@@ -303,14 +338,14 @@ with tab_curve:
                     )
 
         # --- Real macro context: US 10Y since 1953 ---------------------------
-        y10 = us10y()
+        y10 = _us10y()
         if not y10.empty:
             st.plotly_chart(
-                ch.line(y10.to_frame(), title="US 10-year Treasury yield — real history since 1953",
+                ch.line(y10.to_frame(), title="US 10-year Treasury yield: real history since 1953",
                         height=300),
                 width="stretch",
             )
-            st.caption("Real dataset bundled with the repo (monthly, 1953→today).")
+            st.caption(f"Monthly, 1953 to {y10.index[-1]:%B %Y}.")
 
 # =============================================================================
 # TAB 3 — SINGLE-BOND CALCULATOR
@@ -363,7 +398,7 @@ with tab_calc:
         if not cf.empty:
             cfc = cf.set_index("date")[["gross_cf", "net_cf"]].rename(
                 columns={"gross_cf": "Gross cash-flow", "net_cf": "Net cash-flow"})
-            st.plotly_chart(ch.grouped_bar(cfc, title="Cash-flow schedule — gross vs net after tax"),
+            st.plotly_chart(ch.grouped_bar(cfc, title="Cash-flow schedule: gross vs net after tax"),
                             width="stretch")
         with st.expander("Cash-flow table"):
             st.dataframe(cf, width="stretch", hide_index=True)

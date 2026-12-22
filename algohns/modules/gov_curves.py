@@ -1,31 +1,18 @@
-"""Global government bond curves: BTP vs Bund vs OAT vs Bonos vs Gilt vs UST.
+"""Global government bond curves, one per country, on the same axis.
 
-**Where the data comes from, and how it stays current.** Three sources sit
-behind one interface, tried in order, so the page always renders something real
-and always says which source it used:
+Each market's curve is fitted to real bonds. The sources are tried in order and
+every curve says which one it used:
 
-1. ``lseg`` — **instrument-level curves** built from LSEG "Comparable Bonds"
-   exports committed under ``algohns/data/lseg_curves/``. This is the highest
-   quality input: real ISINs, real bid prices, real bid yields, so the curve is
-   bootstrapped from actual tradable instruments rather than a single benchmark
-   point. Drop one export per country (``scripts/build_lseg_dataset.py``) and
-   that country appears. Refreshed by re-running the export.
+1. ``marks``: the bond registry (:mod:`algohns.modules.sovereign_bonds`) valued
+   at the live market, IBKR first and Yahoo otherwise. Covers all 18 countries;
+   with no live data it returns the archived closes.
+2. ``lseg``: a "Comparable Bonds" export committed under
+   ``algohns/data/lseg_curves/`` (the Italian one ships with the repo). Denser,
+   but dated; used for a market the registry does not cover.
+3. ``fred``: the US Treasury curve from FRED, keyless, published daily.
 
-2. ``fred`` — **live, keyless, multi-country**. FRED publishes the OECD
-   10-year benchmark series for every market we care about
-   (``IRLTLT01{CC}M156N``) and the full US Treasury curve (``DGS*``), with no
-   API key and no rate cap that a dashboard would hit. This is what keeps the
-   cross-country comparison current on the deployed app.
-
-3. ``bundled`` — the committed ``us10y_monthly.csv`` and the Italian LSEG
-   snapshot, so the page still works with no network at all.
-
-**Why not the MCP connectors.** They were the first thing checked. Alpha
-Vantage covers the US Treasury curve well but its free tier is 25 requests/day,
-which cannot serve a public dashboard; Bigdata.com's country tearsheets state
-plainly that treasury yields are US-only. Neither can produce a euro-area or
-gilt curve. So the connectors are used to *pull snapshots during development*,
-and FRED is the live path in production.
+The 10-year *history* of every market comes from FRED (OECD monthly series), or
+from the bundled US series when FRED cannot be reached.
 """
 from __future__ import annotations
 
@@ -34,7 +21,7 @@ import io
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 
 import numpy as np
 import pandas as pd
@@ -52,6 +39,7 @@ __all__ = [
     "load_term_structures",
     "spread_table",
     "curve_metrics",
+    "marks_term_structure",
     "available_lseg_markets",
     "lseg_term_structure",
     "NelsonSiegelFit",
@@ -88,6 +76,15 @@ MARKETS: dict[str, Market] = {
     "AU": Market("AU", "Australia", "ACGB", "AUD", "IRLTLT01AUM156N", "AU.csv"),
     "CH": Market("CH", "Switzerland", "Confederation", "CHF",
                  "IRLTLT01CHM156N", "CH.csv"),
+    "NL": Market("NL", "Netherlands", "DSL", "EUR", "IRLTLT01NLM156N", "NL.csv"),
+    "PT": Market("PT", "Portugal", "PGB", "EUR", "IRLTLT01PTM156N", "PT.csv"),
+    "GR": Market("GR", "Greece", "GGB", "EUR", "IRLTLT01GRM156N", "GR.csv"),
+    "PL": Market("PL", "Poland", "POLGB", "PLN", "IRLTLT01PLM156N", "PL.csv"),
+    "MX": Market("MX", "Mexico", "Mbono", "MXN", "IRLTLT01MXM156N", "MX.csv"),
+    "ZA": Market("ZA", "South Africa", "SAGB", "ZAR", "IRLTLT01ZAM156N", "ZA.csv"),
+    # The OECD publishes no 10-year series for these two.
+    "BR": Market("BR", "Brazil", "NTN-F", "BRL", None, "BR.csv"),
+    "TR": Market("TR", "Turkey", "TURKGB", "TRY", None, "TR.csv"),
 }
 
 FRED_BENCHMARK_10Y: dict[str, str] = {
@@ -231,20 +228,24 @@ class CountryCurve:
     code: str
     name: str
     instrument: str
-    source: str                       # "lseg" | "fred" | "bundled"
+    source: str                       # "IBKR", "ETF", ... | "archive" | "lseg" | "fred"
     points: pd.DataFrame = field(default_factory=pd.DataFrame)  # years, yield
     as_of: str | None = None
     n_instruments: int = 0
     fit: "NelsonSiegelFit | None" = None
 
     def yield_at(self, years: float) -> float | None:
-        """Fitted yield at `years`, from Nelson-Siegel when a fit exists.
+        """Yield at `years`, from Nelson-Siegel when a fit exists.
 
-        Falls back to linear interpolation (a single benchmark point, or too few
-        instruments to fit) and refuses to extrapolate beyond the observed range
-        in that case, so a number is never invented.
+        Falls back to linear interpolation when there are too few instruments to
+        fit. Far outside the observed maturities the answer is None: a market
+        whose longest bond has 8 years left has no 30-year yield to report.
         """
         if self.fit is not None:
+            if not self.points.empty:
+                lo, hi = self.points["years"].min(), self.points["years"].max()
+                if not 0.5 * lo <= years <= 1.35 * hi:
+                    return None
             return float(self.fit.evaluate(years)[0])
         if self.points.empty:
             return None
@@ -260,6 +261,43 @@ class CountryCurve:
         hi = max_years or float(self.points["years"].max())
         grid = np.linspace(max(float(self.points["years"].min()), 0.05), hi, 120)
         return pd.DataFrame({"years": grid, "yield": self.fit.evaluate(grid)})
+
+
+# ---------------------------------------------------------------------------
+# Registry bonds at live marks
+# ---------------------------------------------------------------------------
+def marks_term_structure(code: str, marks=None) -> CountryCurve:
+    """Curve through a market's registry bonds valued at the live market.
+
+    ``marks`` are :class:`~algohns.modules.sovereign_bonds.BondMark` rows;
+    without them the archived closes are used.
+    """
+    from . import sovereign_bonds as sb
+
+    rows = [m for m in (sb.mark_registry(codes=[code]) if marks is None else marks)
+            if m.bond.country == code]
+    if not rows:
+        raise RuntimeError(f"no registry bonds for {code}")
+    m = MARKETS[code]
+    live = any(r.source != "SEED" for r in rows)
+    on = max(date.today(), sb.registry_date()) if live else sb.registry_date()
+    pts = pd.DataFrame({
+        "years": [r.bond.years(on) for r in rows],
+        "yield": [r.yield_pct for r in rows],
+        "label": [r.bond.name for r in rows],
+    })
+    pts = pts[pts["years"] > 0.25].sort_values("years").reset_index(drop=True)
+    try:
+        # Hand-picked nominal benchmarks: there is no outlier to reject, and
+        # with six points a robust pass would throw away real ones.
+        fit = fit_nelson_siegel(pts["years"], pts["yield"], robust=len(pts) > 15)
+    except ValueError as exc:
+        log.info("Nelson-Siegel fit failed for %s: %s", code, exc)
+        fit = None
+    sources = {r.source for r in rows} - {"SEED"}
+    source = "IBKR" if "IBKR" in sources else (sorted(sources) or ["archive"])[0]
+    return CountryCurve(m.code, m.name, m.instrument, source, pts,
+                        on.isoformat(), len(pts), fit)
 
 
 # ---------------------------------------------------------------------------
@@ -468,12 +506,21 @@ def load_term_structures(
     codes: list[str] | None = None, *, allow_live: bool = True,
     settlement: date | None = None,
 ) -> tuple[list[CountryCurve], list[str]]:
-    """Term structures per market, preferring instrument-level LSEG data.
+    """One curve per market from the first source that covers it.
 
-    Returns (curves, notes). `notes` explains, per market, which source was used
-    or why a market is missing — the page shows it rather than hiding gaps.
+    Returns (curves, notes). `notes` explains why a market is missing or fell
+    back to another source; the page shows it rather than hiding gaps.
+    ``allow_live=False`` uses committed data only.
     """
+    from . import sovereign_bonds as sb
+
     wanted = codes or list(MARKETS)
+    if allow_live:
+        from .quotes import live_market
+
+        marks = live_market().bond_marks(wanted)
+    else:
+        marks = sb.mark_registry(codes=wanted)
     curves: list[CountryCurve] = []
     notes: list[str] = []
     lseg_available = available_lseg_markets()
@@ -481,6 +528,11 @@ def load_term_structures(
     for code in wanted:
         if code not in MARKETS:
             continue
+        try:
+            curves.append(marks_term_structure(code, marks))
+            continue
+        except RuntimeError as exc:
+            log.info("no registry curve for %s: %s", code, exc)
         if code in lseg_available:
             try:
                 curves.append(lseg_term_structure(code, settlement=settlement))
@@ -495,7 +547,7 @@ def load_term_structures(
                 notes.append(f"United States: live curve unavailable ({exc})")
         if code not in lseg_available:
             notes.append(
-                f"{MARKETS[code].name}: no instrument-level data — drop an LSEG "
+                f"{MARKETS[code].name}: no bond data. Put an LSEG "
                 f"Comparable Bonds export at data/lseg_curves/{MARKETS[code].lseg_file}"
             )
     return curves, notes

@@ -1,8 +1,10 @@
-# Algohns V12 — full stack: dashboard + Redis + Celery worker & beat.
+# Algohns V12, full stack: dashboard + Redis + Celery worker & beat.
+#
+# The volume keeps the strategies and profiles you save, and lets the worker read
+# the strategy you confirmed in the dashboard.
 services:
   redis:
-    image: redis:7-alpine
-    ports: ["6379:6379"]
+    image: redis:7-alpine      # reachable by the other services only
 
   dashboard:
     build: .
@@ -10,6 +12,8 @@ services:
     env_file: .env
     environment:
       REDIS_URL: redis://redis:6379/0
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["algohns-cache:/app/algohns/data/cache"]
     depends_on: [redis]
 
   worker:
@@ -18,6 +22,8 @@ services:
     env_file: .env
     environment:
       REDIS_URL: redis://redis:6379/0
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["algohns-cache:/app/algohns/data/cache"]
     depends_on: [redis]
 
   beat:
@@ -26,4 +32,9 @@ services:
     env_file: .env
     environment:
       REDIS_URL: redis://redis:6379/0
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["algohns-cache:/app/algohns/data/cache"]
     depends_on: [redis]
+
+volumes:
+  algohns-cache:

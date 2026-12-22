@@ -128,11 +128,10 @@ class TestRunBehaviour:
 # ----------------------------------------- end-to-end with platform funcs
 class TestStrategyIntegration:
     def test_screen_and_weight_via_sandbox(self):
+        from algohns.modules import fundamentals
         from algohns.modules import strategy_lab as sl
 
-        universe = sl.demo_universe()
-        if universe.empty:
-            pytest.skip("world universe not bundled")
+        universe = fundamentals.universe()
         code = (
             "criteria = ScreenCriteria(beta_max=1.2, max_positions=5)\n"
             "picks = screen_universe(universe, criteria)\n"

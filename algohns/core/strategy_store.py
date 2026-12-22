@@ -29,7 +29,6 @@ __all__ = [
     "Strategy",
     "VALID_SECTIONS",
     "list_strategies",
-    "get_strategy",
     "save_strategy",
     "delete_strategy",
     "set_enabled",
@@ -106,13 +105,6 @@ def _save_all(section: str, items: list[Strategy]) -> bool:
 def list_strategies(section: str) -> list[Strategy]:
     """All strategies saved in ``section`` (newest first)."""
     return sorted(_load_all(section), key=lambda s: s.updated, reverse=True)
-
-
-def get_strategy(section: str, sid: str) -> Strategy | None:
-    for s in _load_all(section):
-        if s.id == sid:
-            return s
-    return None
 
 
 def save_strategy(strat: Strategy) -> Strategy:

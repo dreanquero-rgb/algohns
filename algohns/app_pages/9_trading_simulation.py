@@ -1,4 +1,4 @@
-"""Streamlit page — Trading Simulation (live sovereign-curve RFQ desk).
+"""Streamlit page, Trading Simulation (live sovereign-curve RFQ desk).
 
 A practice trading floor. A background world (:mod:`algohns.modules.rate_world`)
 moves 18 sovereign **yield curves** (2y / 5y / 10y / 30y) in real time and fires
@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from algohns.config import get_settings
 from algohns.core import persistence
 from algohns.modules import sovereign_bonds as sb
 from algohns.modules.quotes import LiveMarket, live_market
@@ -152,14 +153,14 @@ with st.sidebar:
                            help="Per quanto restano ferme le quote dei dealer.")
     paused = st.toggle("⏸ Pausa mercato", value=False)
     cols = st.columns(2)
-    if cols[0].button("🔄 Reset mondo", use_container_width=True):
+    if cols[0].button("🔄 Reset mondo", width="stretch"):
         world.stop()
         _world.clear()
         ss["ts_seed"] = int(ss["ts_seed"]) + 1
         ss["ts_rfq"] = None
         ss["ts_flash"] = None
         st.rerun()
-    if cols[1].button("🧹 Reset book", use_container_width=True):
+    if cols[1].button("🧹 Reset book", width="stretch"):
         ss["ts_blotter"] = Blotter()
         ss["ts_rfq"] = None
         ss["ts_flash"] = None
@@ -176,7 +177,11 @@ with st.sidebar:
         else:
             st.caption("📡 Collegamento a Yahoo Finance in corso…")
         ib = fst["ibkr"]
-        if ib is None:
+        if ib is None and get_settings().ibkr_blocked_reason:
+            st.caption("🏦 IBKR spento: con il codice di accesso predefinito le "
+                       "quotazioni non sono riservate a te. Imposta "
+                       "`ALGO_APP_PASSCODE`.")
+        elif ib is None:
             st.caption("🏦 IBKR non collegato: serve un IB Gateway acceso "
                        "(istruzioni in docs/ORACLE_SETUP.md).")
         elif ib["connected"]:
@@ -184,7 +189,7 @@ with st.sidebar:
                        f"{ib['lines']} richiesti")
         else:
             st.caption(f"🏦 IBKR non raggiungibile: {(ib['last_error'] or 'attendo')[:120]}")
-        if st.button("↻ Aggiorna dati reali ora", use_container_width=True):
+        if st.button("↻ Aggiorna dati reali ora", width="stretch"):
             feed.refresh_now()
 
 world.set_live(live)
@@ -417,7 +422,7 @@ def rfq_desk() -> None:
         gcols[1].caption(f"{tenor}y mid (live)")
         gcols[1].line_chart(pd.DataFrame({"mid": inst["history"]}), height=130)
 
-    if st.button("📨 Request quote", type="primary", use_container_width=True,
+    if st.button("📨 Request quote", type="primary", width="stretch",
                  key="ts_req"):
         res = generate_quotes(
             bond_code=inst_code, bond_name=inst["display"],
@@ -479,13 +484,13 @@ def rfq_desk() -> None:
     a = st.columns(3)
     lift_lbl = f"⬆ LIFT {ba.ask:.2f}\n(compra / long)" if ba else "⬆ LIFT"
     hit_lbl = f"⬇ HIT {bb.bid:.2f}\n(vendi / short)" if bb else "⬇ HIT"
-    if a[0].button(lift_lbl, use_container_width=True, disabled=expired or not ba,
+    if a[0].button(lift_lbl, width="stretch", disabled=expired or not ba,
                    key="ts_lift"):
         _book(rfq, "LIFT", ba.ask, +res_size(rfq))
-    if a[1].button(hit_lbl, use_container_width=True, disabled=expired or not bb,
+    if a[1].button(hit_lbl, width="stretch", disabled=expired or not bb,
                    key="ts_hit"):
         _book(rfq, "HIT", bb.bid, -res_size(rfq))
-    if a[2].button("✋ PASS", use_container_width=True, key="ts_pass"):
+    if a[2].button("✋ PASS", width="stretch", key="ts_pass"):
         ss["ts_rfq"] = None
         ss["ts_flash"] = "Pass: nessun trade."
         st.rerun(scope="fragment")
@@ -515,11 +520,10 @@ def _book(rfq: dict, side: str, price: float, notional_mm: float) -> None:
     life["best_trade"] = max(life.get("best_trade", 0.0), trade.edge_eur)
     persistence.save_state(SCORE_KEY, life)
 
-    edge_word = "edge+" if trade.edge_eur >= 0 else "edge−"
     ss["ts_rfq"] = None
     ss["ts_flash"] = (
         f"{side} €{abs(notional_mm):.1f} mln {inst['bond']} @ {price:.2f} · "
-        f"{edge_word} {_eur(trade.edge_eur)} vs fair {fair:.2f}")
+        f"edge {_eur(trade.edge_eur)} vs fair {fair:.2f}")
     st.rerun()                                  # full rerun → P&L updates now
 
 
@@ -545,7 +549,7 @@ with book_col:
             "Unreal €": round(p.market_value_pnl(
                 marks.get(p.bond_code, p.avg_price)), 0),
         } for p in open_pos])
-        st.dataframe(df, hide_index=True, use_container_width=True)
+        st.dataframe(df, hide_index=True, width="stretch")
     else:
         st.caption("Nessuna posizione aperta.")
 
@@ -556,7 +560,7 @@ with book_col:
             "Px": round(t.price, 2), "€ mln": round(t.notional_mm, 1),
             "Edge €": round(t.edge_eur, 0), "Real €": round(t.realized_eur, 0),
         } for t in reversed(bl.trades[-12:])])
-        st.dataframe(hist, hide_index=True, use_container_width=True)
+        st.dataframe(hist, hide_index=True, width="stretch")
 
 st.divider()
 life = ss["ts_life"]

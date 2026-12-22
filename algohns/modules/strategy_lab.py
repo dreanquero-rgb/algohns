@@ -23,7 +23,7 @@ against the repo — which is the honest answer for a shared deployment.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -207,11 +207,11 @@ def screen_universe(df: pd.DataFrame, criteria: ScreenCriteria) -> pd.DataFrame:
 # Weighting
 # ---------------------------------------------------------------------------
 WEIGHTINGS: dict[str, str] = {
-    "equal": "Equal weight — the hardest benchmark to beat after costs",
-    "inverse_vol": "Inverse volatility — risk-budgeted, no return forecast",
-    "market_cap": "Market-cap weight — mirrors the index",
-    "inverse_beta": "Inverse beta — tilts to defensives",
-    "min_variance_lite": "Min-variance (diagonal) — inverse variance",
+    "equal": "Equal weight: the hardest benchmark to beat after costs",
+    "inverse_vol": "Inverse volatility: risk-budgeted, no return forecast",
+    "market_cap": "Market-cap weight: mirrors the index",
+    "inverse_beta": "Inverse beta: tilts to defensives",
+    "min_variance_lite": "Min-variance (diagonal): inverse variance",
 }
 
 
@@ -340,9 +340,9 @@ def backtest(weights: dict[str, float], period: str = "5y"):
 if __name__ == "__main__":
     # `universe` needs the columns the rules reference: ticker, sector,
     # country, beta, market_cap, volatility, dividend_yield.
-    from algohns.modules.strategy_lab import demo_universe
+    from algohns.modules.fundamentals import universe
 
-    target = select(demo_universe())
+    target = select(universe())
     print("target weights:")
     for ticker, weight in sorted(target.items(), key=lambda kv: -kv[1]):
         print(f"  {{ticker:<8}} {{weight:7.2%}}")
@@ -351,31 +351,3 @@ if __name__ == "__main__":
     print()
     print(result.metrics.as_dict())
 '''
-
-
-def demo_universe() -> pd.DataFrame:
-    """A small, real-attribute universe so the generated script runs standalone.
-
-    Attributes come from the bundled world dataset (real betas, caps, sectors),
-    so the example is not invented numbers.
-    """
-    try:
-        from algohns.modules.world_universe import COMPANIES
-    except Exception:  # pragma: no cover - defensive
-        return pd.DataFrame()
-    rows = []
-    for c in COMPANIES:
-        rows.append({
-            "ticker": c.ticker,
-            "name": getattr(c, "name", c.ticker),
-            "sector": getattr(c, "sector", ""),
-            "country": getattr(c, "domicile", ""),
-            "beta": getattr(c, "beta", np.nan),
-            "market_cap": getattr(c, "market_cap_usd", np.nan),
-        })
-    df = pd.DataFrame(rows)
-    # Volatility is not carried on the company record; approximate it from beta
-    # and a market vol of 16% so the risk-based weightings have an input.
-    if "beta" in df.columns:
-        df["volatility"] = pd.to_numeric(df["beta"], errors="coerce") * 0.16
-    return df

@@ -18,7 +18,6 @@ GREEN = GOLD
 RED = CYAN
 GOLD_LEAF = "#D4AF37"   # metallic gold — the bull & bear motif
 MIDNIGHT = "#000000"
-SLATE = "#0E0F10"
 INK = "#F5F7F8"
 
 # Elegant gold line-art bull (horned head) + bear (round-eared head), tiled
@@ -106,7 +105,7 @@ def header(title: str, subtitle: str = "", badge: str = "") -> None:
 
 def paper_lock_banner() -> None:
     st.markdown(
-        '<div class="paper-lock">🔒 PAPER TRADING ONLY — real-money execution is locked platform-wide.</div>',
+        '<div class="paper-lock">🔒 PAPER TRADING ONLY: real-money execution is locked platform-wide.</div>',
         unsafe_allow_html=True,
     )
 

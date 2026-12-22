@@ -33,9 +33,6 @@ GRID = "#1C1F22"        # one step off surface, recessive
 BRAND_GREEN = "#16C784"
 BRAND_RED = "#EA3943"
 # Back-compat aliases (older imports referenced the gold/cyan names).
-BRAND_GOLD = BRAND_GREEN
-BRAND_CYAN = BRAND_RED
-
 # --- Categorical series palette: green/red first, then accents on black ------
 # The brand is red & green (up/down), so the palette leads with them; the
 # remaining hues keep multi-series charts legible on a black surface.
@@ -107,7 +104,7 @@ def _rgba(hex_color: str, alpha: float) -> str:
 # Line / area — change over time
 # ---------------------------------------------------------------------------
 def line(df: pd.DataFrame, title: str = "", height: int = 340, yfmt: str | None = None,
-         log_y: bool = False, end_labels: bool = True) -> go.Figure:
+         log_y: bool = False) -> go.Figure:
     """Multi-series line chart. Legend whenever >= 2 series; end dots always."""
     if isinstance(df, pd.Series):
         df = df.to_frame()
@@ -209,20 +206,6 @@ def grouped_bar(df: pd.DataFrame, title: str = "", height: int = 340,
     return fig
 
 
-def stacked_bar(df: pd.DataFrame, title: str = "", height: int = 340) -> go.Figure:
-    """Stacked composition bars with a 2px surface gap between segments."""
-    fig = go.Figure()
-    for i, c in enumerate(df.columns):
-        fig.add_trace(go.Bar(
-            x=[str(v) for v in df.index], y=df[c].values, name=str(c),
-            marker=dict(color=color(i), line=dict(color=SURFACE, width=2)),
-            hovertemplate=f"<b>{c}</b> %{{x}}: %{{y:,.0f}}<extra></extra>",
-        ))
-    fig = _base(fig, title, height, legend=True, hovermode="x unified")
-    fig.update_layout(barmode="stack", bargap=0.35)
-    return fig
-
-
 # ---------------------------------------------------------------------------
 # Scatter — relationship (all-pairs palette cap applies)
 # ---------------------------------------------------------------------------
@@ -257,6 +240,28 @@ def scatter(df: pd.DataFrame, x: str, y: str, label: str, group: str | None = No
         ))
         legend = False
     fig = _base(fig, title, height, legend=legend, hovermode="closest")
+    fig.update_xaxes(title_text=xtitle or x)
+    fig.update_yaxes(title_text=ytitle or y)
+    return fig
+
+
+def fit_scatter(points: pd.DataFrame, curve: pd.DataFrame, x: str, y: str,
+                title: str = "", height: int = 380, xtitle: str = "",
+                ytitle: str = "", suffix: str = "") -> go.Figure:
+    """Observed points (named by an optional ``label`` column) over a fitted line."""
+    names = points["label"] if "label" in points else pd.Series([""] * len(points))
+    fig = go.Figure([
+        go.Scatter(x=curve[x], y=curve[y], mode="lines", name="Fitted curve",
+                   line=dict(color=color(1), width=2),
+                   hovertemplate=f"%{{x:.1f}}: %{{y:.3f}}{suffix}<extra>fit</extra>"),
+        go.Scatter(x=points[x], y=points[y], mode="markers", name="Bonds",
+                   marker=dict(color=color(0), size=9,
+                               line=dict(color=SURFACE, width=2)),
+                   customdata=names.to_numpy().reshape(-1, 1),
+                   hovertemplate=("<b>%{customdata[0]}</b><br>%{x:.2f}: "
+                                  f"%{{y:.3f}}{suffix}<extra></extra>")),
+    ])
+    fig = _base(fig, title, height, legend=True, hovermode="closest")
     fig.update_xaxes(title_text=xtitle or x)
     fig.update_yaxes(title_text=ytitle or y)
     return fig
@@ -299,34 +304,4 @@ def donut(labels, values, title: str = "", height: int = 340, center: str = "") 
     if center:
         fig.add_annotation(text=center, showarrow=False,
                            font=dict(color=INK, size=16, family=_FONT))
-    return fig
-
-
-# ---------------------------------------------------------------------------
-# Waterfall — how a total is built (income statement)
-# ---------------------------------------------------------------------------
-def waterfall(labels, values, measures, title: str = "", height: int = 380) -> go.Figure:
-    # Plotly labels a "total" bar with its y value, so compute the running total
-    # rather than passing None (which would print a misleading 0).
-    values = list(values)
-    running = 0.0
-    for i, (v, m) in enumerate(zip(values, measures)):
-        if m in ("absolute",):
-            running = float(v or 0)
-        elif m in ("relative",):
-            running += float(v or 0)
-        elif m == "total" and v is None:
-            values[i] = running
-    fig = go.Figure(go.Waterfall(
-        x=[str(l) for l in labels], y=values, measure=list(measures),
-        connector=dict(line=dict(color=GRID, width=1)),
-        increasing=dict(marker=dict(color=GOOD)),
-        decreasing=dict(marker=dict(color=BAD)),
-        totals=dict(marker=dict(color=color(0))),
-        textposition="outside", texttemplate="%{y:,.0f}",
-        textfont=dict(color=INK_2, size=10, family=_FONT),
-        hovertemplate="<b>%{x}</b>: %{y:,.0f}<extra></extra>",
-    ))
-    fig = _base(fig, title, height, legend=False, hovermode="closest")
-    fig.update_layout(bargap=0.35)
     return fig

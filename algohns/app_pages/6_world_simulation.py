@@ -1,4 +1,4 @@
-"""Streamlit page — Module 6: forward-looking World Simulation.
+"""Streamlit page, Module 6: forward-looking World Simulation.
 
 Two surfaces, split along what each tool is good at:
 
@@ -15,7 +15,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
 from algohns import charts as ch
 from algohns.modules.world_events import EVENT_CATALOGUE, expected_event_market_drift
@@ -223,7 +222,7 @@ def portfolio_comparison_panel() -> None:
         for w in warns:
             st.caption(f"⚠️ {w}")
 
-        st.markdown("**World newsfeed** — everything, not just the portfolio.")
+        st.markdown("**World newsfeed:** everything, not just the portfolio.")
         st.dataframe(
             pd.DataFrame([{
                 "Day": n["day"], "Category": n["category"],
@@ -378,13 +377,13 @@ def _rates(r0: float, kappa: float, theta: float, years: int, seed: int):
 
 @st.fragment
 def monte_carlo_panel() -> None:
-    st.subheader("Price formation — stochastic processes and Monte Carlo")
+    st.subheader("Price formation: stochastic processes and Monte Carlo")
     st.caption(
         "A forward test is a distribution, not a path. Pick the process that "
         "generates returns, draw many paths, and read the tails. Each process "
         "holds E[S_T] = S₀·e^(μT) whatever its volatility, tail or jump "
         "parameters, so changing the risk never silently changes the expected "
-        "return — which is what makes two settings comparable."
+        "return, which is what makes two settings comparable."
     )
 
     m1, m2, m3, m4 = st.columns(4)
@@ -409,7 +408,7 @@ def monte_carlo_panel() -> None:
     theta_r = r3c.slider("Long-run level θ (%)", -1.0, 8.0, 2.0, 0.1) / 100
 
     run = st.button("▶ Run simulation", type="primary",
-                    help="Nothing heavy runs until you press this — a full sweep "
+                    help="Nothing heavy runs until you press this: a full sweep "
                          "at the largest settings takes a few seconds.")
     if run:
         st.session_state["mc_args"] = dict(
@@ -440,13 +439,13 @@ def monte_carlo_panel() -> None:
                        index=summary["years"])
     fan.index.name = "Years"
     st.plotly_chart(
-        ch.line(fan, title=f"Monte Carlo fan — {sto.PROCESSES[args['process']]}",
+        ch.line(fan, title=f"Monte Carlo fan: {sto.PROCESSES[args['process']]}",
                 height=380),
         width="stretch")
     st.caption(
         f"{args['paths']:,} paths. The p5–p95 band is the forward test's actual "
         "claim; the median line is not a forecast. Mean above median is the "
-        "lognormal asymmetry — quoting the mean as 'expected outcome' is the "
+        "lognormal asymmetry: quoting the mean as 'expected outcome' is the "
         "classic error."
     )
 
@@ -475,7 +474,7 @@ def monte_carlo_panel() -> None:
     st.divider()
     st.markdown("**Why the process choice matters**")
     st.caption(
-        "Same drift, same volatility, same seed — only the law of the increments "
+        "Same drift, same volatility, same seed: only the law of the increments "
         "changes. The means agree by construction; the tails do not. That gap is "
         "the risk a pure-GBM forward test silently omits."
     )
@@ -493,7 +492,7 @@ def monte_carlo_panel() -> None:
 
     # --- News modulation ----------------------------------------------------
     st.divider()
-    st.markdown("**News does not paint the path — it re-parameterises it**")
+    st.markdown("**News does not paint the path: it re-parameterises it**")
     st.caption(
         "This is the mechanism behind the forward test. A news item shifts the "
         "drift, scales the volatility and adds jump intensity while it is "
@@ -519,14 +518,14 @@ def monte_carlo_panel() -> None:
         }, index=quiet["years"])
         band.index.name = "Years"
         st.plotly_chart(
-            ch.line(band, title="Outcome band — news widens the distribution",
+            ch.line(band, title="Outcome band: news widens the distribution",
                     height=320),
             width="stretch")
 
     qs, ns = quiet["stats"], newsy["stats"]
     e = st.columns(4)
-    e[0].metric("VaR 95 — no news", f"{qs['var_95']:.1%}")
-    e[1].metric("VaR 95 — with news", f"{ns['var_95']:.1%}",
+    e[0].metric("VaR 95: no news", f"{qs['var_95']:.1%}")
+    e[1].metric("VaR 95: with news", f"{ns['var_95']:.1%}",
                 delta=f"{(ns['var_95'] - qs['var_95']) * 100:.1f} pp")
     e[2].metric("News items drawn", f"{n_items:,}")
     e[3].metric("Peak vol multiplier", f"{vol_mult.max():.2f}×")
@@ -537,7 +536,7 @@ def monte_carlo_panel() -> None:
     st.caption(
         "Discounting against a constant rate is the other quiet assumption in a "
         "naive forward test. Vasicek is mean-reverting and Gaussian (it can go "
-        "negative — which post-2014 Europe requires); CIR mean-reverts with a "
+        "negative, which post-2014 Europe requires); CIR mean-reverts with a "
         "√r diffusion that keeps it non-negative."
     )
     rate_df, vas_mean, vas_neg = _rates(args["r0"], args["kappa"], args["theta"],
@@ -562,7 +561,7 @@ with tab_mc:
 with tab_code:
     st.subheader("Edit & run a forward simulation")
     _sim_seed = (
-        "# `sto` (stochastic engine), `ne` (news engine) and np are available —\n"
+        "# `sto` (stochastic engine), `ne` (news engine) and np are available:\n"
         "# no imports. Processes: 'gbm', 'student_t', 'merton', 'heston',\n"
         "# 'vasicek', 'cir'. Set `summary` to a simulate_summary(...) dict.\n\n"
         "rng = np.random.default_rng(7)\n"
@@ -624,12 +623,12 @@ with tab_code:
     st.caption(
         f"The event space is the product frame × action × driver × magnitude × "
         f"subject, so {cat['frames']} frames expand to {cat['kinds']:,} news kinds "
-        f"and {cat['distinct_headlines']:,} distinct headlines — against ~49 in the "
+        f"and {cat['distinct_headlines']:,} distinct headlines, against ~49 in the "
         "original hand-written list."
     )
     code_panel(
         [("Stochastic processes", sto), ("News engine", ne)],
-        title="Forward-simulation engine — full source",
+        title="Forward-simulation engine: full source",
         intro="GBM, Student-t, Merton jump-diffusion, Heston, Vasicek and CIR, "
               "plus the news space and its coupling to the price processes.",
         expanded=True, filename="algohns_forward_engine.py",

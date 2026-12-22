@@ -30,7 +30,7 @@ import builtins as _builtins
 import contextlib
 import io
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from ..config import get_settings
 
@@ -97,7 +97,7 @@ def static_check(code: str) -> None:
     """
     if "__" in code:
         raise SandboxError(
-            "double-underscore names are not allowed — they enable sandbox "
+            "double-underscore names are not allowed: they enable sandbox "
             "escapes (e.g. __class__, __globals__, __import__)."
         )
     try:
@@ -108,7 +108,7 @@ def static_check(code: str) -> None:
     for node in ast.walk(tree):
         if isinstance(node, _FORBIDDEN_NODES):
             raise SandboxError(
-                f"`{type(node).__name__.lower()}` is not allowed here — the "
+                f"`{type(node).__name__.lower()}` is not allowed here: the "
                 "libraries you need (pandas, numpy, the platform functions) are "
                 "already provided, so you never need to import."
             )

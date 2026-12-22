@@ -1,9 +1,7 @@
 """Supply-chain contagion physics.
 
-Separated from ``supply_chain_graph`` on purpose: that module *mines* filings
-for relationships and renders them, while this one *propagates shocks* through
-a graph once you have it. Different responsibilities, so different modules —
-and the World Simulation needs only this half.
+Propagates shocks through a graph of companies and their supply links, which
+:mod:`.world_universe` provides. The World Simulation runs on it.
 
 Three design choices decide whether the output is a risk tool or a picture:
 
@@ -182,33 +180,6 @@ class PropagationResult:
     onset_threshold: float = 0.05
     warnings: list[str] = field(default_factory=list)
 
-    def at_tick(self, tick: int) -> dict[str, float]:
-        return self.trajectory[max(0, min(tick, len(self.trajectory) - 1))]
-
-    def top_affected(self, n: int = 10) -> list[tuple[str, float]]:
-        return sorted(self.peak_impairment.items(), key=lambda kv: -kv[1])[:n]
-
-    def cascade_order(self) -> list[tuple[str, float]]:
-        """Nodes in the order the shock actually reaches them.
-
-        This is the sequence a time-stepped visualisation should animate.
-        """
-        hit = [(t, d) for t, d in self.onset_days.items() if d == d]  # drop NaN
-        return sorted(hit, key=lambda kv: kv[1])
-
-    def second_order_only(self) -> dict[str, float]:
-        """Nodes hit purely through the network, excluding the seeds.
-
-        This is the number institutional factor-stress models miss, and the
-        reason for building the graph at all.
-        """
-        return {
-            k: v
-            for k, v in self.peak_impairment.items()
-            if k not in self.scenario.seeds and v > 1e-6
-        }
-
-
 class SupplyChainGraph:
     """Directed supplier -> customer graph with shock propagation."""
 
@@ -294,44 +265,6 @@ class SupplyChainGraph:
             for e in self.edges():
                 total[e.source] += e.dependence
             return dict(total)
-
-    def single_points_of_failure(
-        self, *, min_dependents: int = 3, min_dependence: float = 0.25
-    ) -> list[tuple[str, int, float]]:
-        """Suppliers that many companies depend on heavily.
-
-        Returns (ticker, dependent_count, mean_dependence), worst first.
-        """
-        rows = []
-        for ticker in self.g.nodes:
-            deps = [
-                self.g[ticker][v]["data"].dependence
-                for v in self.g.successors(ticker)
-            ]
-            heavy = [d for d in deps if d >= min_dependence]
-            if len(heavy) >= min_dependents:
-                rows.append((ticker, len(heavy), sum(heavy) / len(heavy)))
-        return sorted(rows, key=lambda r: (-r[1], -r[2]))
-
-    def country_exposure(self) -> dict[str, float]:
-        """Aggregate revenue-weighted exposure by country.
-
-        Note this aggregates *revenue geography*, not domicile — the whole
-        point of the distinction. Nodes with no segment data fall back to
-        domicile and are effectively single-country, which understates real
-        dispersion; `SupplyChainGraph.coverage()` reports how many.
-        """
-        agg: dict[str, float] = defaultdict(float)
-        for ticker in self.g.nodes:
-            node = self.node(ticker)
-            weight = node.market_cap or 1.0
-            geo = node.revenue_geography or (
-                {node.country: 1.0} if node.country else {}
-            )
-            for country, share in geo.items():
-                agg[country] += weight * share
-        total = sum(agg.values())
-        return {k: v / total for k, v in sorted(agg.items(), key=lambda kv: -kv[1])} if total else {}
 
     def coverage(self) -> dict[str, float | int]:
         """Data-quality summary. Always show this next to a result."""
@@ -522,89 +455,7 @@ class SupplyChainGraph:
             out[ticker] = systematic + idiosyncratic
         return out
 
-    def stress_portfolio(
-        self, weights: dict[str, float], scenario: ShockScenario, **kw
-    ) -> dict[str, float]:
-        """Expected portfolio return under `scenario`.
-
-        Names not in the graph contribute the pure systematic term, so an
-        incomplete graph understates rather than silently drops exposure.
-        """
-        shocks = self.propagate_market(scenario, **kw)
-        total = sum(weights.values())
-        if total <= 0:
-            raise ValueError("portfolio weights sum to zero")
-
-        contributions: dict[str, float] = {}
-        uncovered = 0.0
-        for ticker, w in weights.items():
-            if ticker in shocks:
-                contributions[ticker] = (w / total) * shocks[ticker]
-            else:
-                uncovered += w / total
-                contributions[ticker] = (w / total) * scenario.market_beta_shock
-
-        return {
-            "portfolio_return": sum(contributions.values()),
-            "uncovered_weight": uncovered,
-            "worst_contributor": (
-                min(contributions.items(), key=lambda kv: kv[1])[0]
-                if contributions else ""
-            ),
-            **{f"contrib_{k}": v for k, v in contributions.items()},
-        }
-
     # ----------------------------------------------------------- export
-
-    def to_pyvis_html(self, path: str, *, height: str = "800px") -> str | None:
-        """Render an interactive graph. Returns the path, or None without PyVis.
-
-        Observed edges are drawn solid, inferred ones dashed, so provenance
-        survives into the picture instead of being flattened out of it.
-        """
-        try:
-            from pyvis.network import Network  # type: ignore
-        except ImportError:
-            log.info("PyVis not installed: skipping HTML export.")
-            return None
-
-        net = Network(height=height, width="100%", directed=True,
-                      bgcolor="#111318", font_color="#e8e8ea")
-        importance = self.systemic_importance()
-        max_imp = max(importance.values()) if importance else 1.0
-
-        for ticker in self.g.nodes:
-            node = self.node(ticker)
-            imp = importance.get(ticker, 0.0) / max_imp if max_imp else 0.0
-            net.add_node(
-                ticker,
-                label=ticker,
-                title=(
-                    f"{node.name or ticker}\nSettore: {node.sector or 'n/d'}\n"
-                    f"Country (revenue): {node.primary_country or 'n/a'}\n"
-                    f"Importanza sistemica: {imp:.2f}\n"
-                    f"Scorte: {node.inventory_days:.0f} gg"
-                ),
-                value=10 + 40 * imp,
-                color="#e06c4f" if imp > 0.6 else "#4f8fe0",
-            )
-
-        for edge in self.edges():
-            net.add_edge(
-                edge.source, edge.target,
-                value=max(1.0, edge.dependence * 10),
-                title=(
-                    f"{edge.source} -> {edge.target}\n"
-                    f"Dipendenza: {edge.dependence:.1%}\n"
-                    f"Provenienza: {edge.provenance.value}\n"
-                    f"Confidenza: {edge.confidence:.2f}"
-                ),
-                dashes=not edge.provenance.is_observed,
-                color="#6ba368" if edge.provenance.is_observed else "#8a8a94",
-            )
-
-        net.write_html(path, notebook=False)
-        return path
 
     def to_json(self) -> dict:
         """Compact serialisation, for the Worker to serve to a browser renderer."""

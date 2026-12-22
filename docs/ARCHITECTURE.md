@@ -1,136 +1,86 @@
-# Algohns V12 — Architecture & Repository Map
+# Architecture
 
-Algohns V12 is a **glue-code platform**: it does not reinvent quant primitives,
-it *integrates* the best open-source financial libraries into one coherent
-Streamlit application. This document is the map from the requested feature set
-to the concrete code and the upstream repositories each module leans on.
-
----
-
-## 1. Recommended GitHub repository map (per module)
-
-Legend: ✅ = wired in / used · 🔎 = evaluated, reference-only · ❌ = evaluated, not used.
-
-### Module 1 — European Bond Yield & Multi-Tax Engine → `bond_engine.py`
-| Repo / library | Role | Status |
-|---|---|---|
-| `lballabio/QuantLib` + `QuantLib-Python` | Reference bond math (YTM, duration, convexity) — used as **independent cross-check** | ✅ |
-| `scipy` (`optimize.brentq`) | Precise TIR/XIRR yield solving (net & gross) | ✅ |
-| `ranaroussi/yfinance` | Market prices for bond-ETF proxies / context | ✅ |
-| `Librefolio/borsaItaliana-scraping` | Borsa Italiana price scraping pattern (BTP quotes) | 🔎 reference for a scraping adapter |
-| `hello245m/free-stockdb` | Free ticker/price DB | 🔎 optional data source |
-| `OpenBB-finance/OpenBB` | Alternative market-data aggregator | 🔎 drop-in for `data_providers` |
-
-> The Italian/EU taxation logic (12.5% white-list vs 26% corporate, *disaggio
-> d'emissione*, *minusvalenze* compensation) is proprietary to Algohns and lives
-> in `TaxProfile` / `BondEngine` — no upstream repo covers it.
-
-### Module 2 — Alpaca Asynchronous Engine → `alpaca_execution.py`, `workers/`
-| Repo / library | Role | Status |
-|---|---|---|
-| `alpacahq/alpaca-py` | Official trading SDK (paper) | ✅ |
-| `celery/celery` + `redis` | Async background execution & scheduling | ✅ |
-| `agronholm/apscheduler` | Broker-less scheduler fallback | ✅ |
-| `alpacahq/alpaca-backtrader-api` | Alpaca↔Backtrader bridge | 🔎 optional live-strategy bridge |
-| `kay-ou/SimTradeDesk` | Trade-desk UX inspiration | 🔎 reference |
-
-### Module 3 — Backtesting & Portfolio Optimization → `backtest_suite.py`
-| Repo / library | Role | Status |
-|---|---|---|
-| `robertmartin8/PyPortfolioOpt` | Max Sharpe / Min-Var / Black-Litterman | ✅ |
-| `pmorissette/ffn` | Extended performance stats (cross-check) | ✅ |
-| `polakowo/vectorbt` | Vectorised backtesting | 🔎 optional (heavy) |
-| `mementum/backtrader` | Event-driven engine | 🔎 optional |
-| `dppalomar/portfolioBacktest` (R) | Rolling-window backtest methodology | 🔎 reference (R, not wired) |
-| `letianzj/QuantResearch` | Strategy/notebook reference | 🔎 reference |
-| `PythonForForex/Backtrader-for-backtesting` | Backtrader recipes | 🔎 reference |
-
-### Module 4 — S&P 500 Supply Chain Graph → `supply_chain_graph.py`
-| Repo / library | Role | Status |
-|---|---|---|
-| `jadchaar/sec-edgar-downloader` | Download 10-K / 10-Q filings | ✅ |
-| `data.sec.gov` REST API | Filing/text fallback when the package is absent | ✅ |
-| `explosion/spaCy` (`en_core_web_sm`) | ORG entity recognition | ✅ |
-| `networkx/networkx` | Directed supply-chain graph & contagion metrics | ✅ |
-| `WestHealth/pyvis` | Interactive HTML graph | ✅ |
-| `dgunning/edgartools` | Alternative filing parser | 🔎 swappable ingestor |
-
-### Module 5 — Global Government Bond Curves → `gov_curves.py`
-| Repo / library | Role | Status |
-|---|---|---|
-| `data.sec.gov/api/xbrl/companyfacts` | Standardised XBRL financials | ✅ |
-| `JerBouma/FinanceToolkit` | Ratio definitions / methodology reference | 🔎 reference |
-| `JerBouma/FinanceDatabase` | Ticker/entity metadata | 🔎 optional universe source |
-| `dgunning/edgartools` | XBRL statement extraction | 🔎 alternative extractor |
-
-### Data infrastructure (evaluated, not required for the default deploy)
-| Repo | Verdict |
-|---|---|
-| `taosdata/TDengine` | ❌ Not wired — time-series DB is overkill for the parquet cache; documented as the scale-out option for tick storage. |
-| `timescale/timescaledb` | ❌ Same — recommended if/when intraday history outgrows parquet. |
-
----
-
-## 2. Project structure
+## Layout
 
 ```
-algohns/                         # repository root
-├── app.py                       # Streamlit orchestrator (st.navigation multipage)
-├── requirements.txt
-├── .env.example                 # configuration template (copy to .env)
-├── Dockerfile
-├── docker-compose.yml           # dashboard + redis + celery worker + beat
-├── .streamlit/config.toml       # brand theme
-├── docs/
-│   └── ARCHITECTURE.md          # this file
-└── algohns/                     # the Python package
-    ├── __init__.py
-    ├── ui.py                    # shared Streamlit theme/helpers
-    ├── config/
-    │   └── settings.py          # env-driven settings (secrets never hard-coded)
-    ├── core/
-    │   ├── utils.py             # optional-dependency guards, helpers
-    │   └── data_providers.py    # yfinance market-data layer + disk cache
-    ├── modules/
-    │   ├── bond_engine.py       # MODULE 1
-    │   ├── alpaca_execution.py  # MODULE 2
-    │   ├── backtest_suite.py    # MODULE 3
-    │   ├── supply_chain_graph.py# MODULE 4
-    │   └── gov_curves.py        # MODULE 5
-    ├── workers/
-    │   ├── celery_app.py        # Celery factory
-    │   └── tasks.py             # async tasks + APScheduler fallback
-    ├── app_pages/               # one Streamlit page per module
-    │   ├── 1_bond_engine.py
-    │   ├── 2_auto_trading.py
-    │   ├── 3_backtest_suite.py
-    │   ├── 4_supply_chain.py
-    │   └── 5_gov_curves.py
-    └── data/cache/              # parquet market-data cache (git-ignored)
+app.py                 login, home page, navigation
+algohns/
+  app_pages/           one Streamlit page per section
+  panels/              page sections (government curves)
+  modules/             the engines, no Streamlit inside
+  core/                price downloads and cache, saved strategies, code overrides
+  workers/             background auto-trading
+  data/                datasets shipped with the app; data/cache is written at run time
+  config/settings.py   every setting, read from the environment
+public/world/          the browser globe, generated by scripts/build_world.py
+_worker.js             Cloudflare Worker that forwards workers.dev to the app
 ```
 
-The legacy Algohns V11 Cloudflare Worker (`_worker.js`, `public/`, `wrangler.toml`)
-is retained at the root for reference and is independent of the Python platform.
+## Market data
+
+```
+ibkr_feed  (thread, optional)  ----+
+                                   +--> quotes --> every page and the worker
+market_feed (thread, Yahoo 60 s) --+
+sovereign_bonds (last real close) -+
+```
+
+* **`sovereign_bonds.py`** holds 169 real issues (ISIN, coupon, maturity, close of
+  21 Dec 2026) and values any of them at a given curve.
+* **`market_feed.py`** polls Yahoo once a minute. US yields and futures, European
+  country ETFs and FX say how far each country has moved since the last real
+  close; that move is applied to the real yields. Nothing is invented: a country
+  without a live source keeps its last close and is labelled `SEED`.
+* **`ibkr_feed.py`** reads single bonds and stocks from a Gateway the user runs. It
+  contains no order or account call, and a test checks that on the source code. A
+  closed session clears its quotes at once, so a stale price is never shown.
+* **`quotes.py`** is the only entry point: `live_market()` for bonds and curves,
+  `stock_quotes()` for stocks. IBKR first, then Yahoo, then the archive. The label
+  of the source travels with the price: `IBKR`, `LIVE`, `ETF`, `ETF+RISK`, `FX`,
+  `SEED`, `SIM`.
+* **`fundamentals.py`** measures market cap, beta (two years of weekly returns),
+  volatility (one year of daily returns), dividend yield and P/E. Screening, the
+  saved strategies and the HFT stock picker share this table.
+* **`core/data_providers.py`** downloads histories and caches them on disk: 45
+  seconds for 1-minute bars, half an hour for daily ones.
+
+IBKR prices are licensed to the account holder. The feed therefore stays off while
+the login code is the public default one, and no IBKR price is ever written to the
+repository.
+
+## Bonds
+
+* **`bond_engine.py`**: yields on the coupon-period axis (ICMA), accrued interest,
+  duration, convexity, taxes. QuantLib, when installed, is an independent check.
+* **`bond_data.py`, `bond_providers.py`**: the screener and its sources. A source
+  that fails is reported as such; the app never presents sample data as live.
+* **`gov_curves.py`**: Nelson-Siegel fits. Sources in order: live marks, LSEG
+  archive, FRED. No value is given outside the maturities that were observed.
+
+## Trading
+
+* **`alpaca_execution.py`**: paper client only, by construction.
+* **`strategy_lab.py`, `pm_screen.py`**: rules, screening and weights. The page and
+  the worker call the same functions, so a saved strategy trades what it showed.
+* **`hft_select.py`, `hft_strategies.py`, `hft_risk.py`**: which stocks, when to
+  trade, how much. Stops run before new entries, and a stock that was stopped out
+  is not bought again the same day.
+* **`workers/runner.py`**: the always-on loop, one price download per cycle.
+  `workers/tasks.py` is the Celery alternative used by `docker-compose.yml`.
+* **`rate_world.py`, `rfq_sim.py`**: the Trading Simulation. Live levels plus
+  simulated micro-moves and dealers.
+
+## Principles
+
+1. **Optional packages are optional.** They are imported late; without them the
+   page says what to install.
+2. **Say where a number comes from.** A fallback is always labelled.
+3. **Paper only.** No code path can send a real order.
+4. **No secrets in the repository.**
 
 ---
 
-## 3. Design principles
-
-1. **Glue, don't rebuild.** Each module wraps upstream libraries behind a small,
-   stable façade so any upstream can be swapped without touching the UI.
-2. **Graceful degradation.** Heavy extras (QuantLib, spaCy, PyPortfolioOpt,
-   Celery, pyvis) are imported lazily via `core.utils.lazy_import`; a missing
-   extra produces an actionable "pip install …" message instead of a crash.
-3. **Paper-only safety.** `AlpacaExecutionEngine` refuses to construct a
-   non-paper client — the V11 real-money lock carries over.
-4. **Secrets via env.** All credentials come from environment variables / `.env`;
-   nothing sensitive is committed. `Settings.masked()` powers a safe config view.
-5. **Cache for speed.** Market data is cached to parquet with a TTL so the
-   dashboard stays responsive.
-
----
-
-## Module 6 — World Simulation
+## World Simulation
 
 Forward-looking stochastic simulation over the supply-chain graph, with an
 orthographic globe as its display surface.
@@ -145,10 +95,6 @@ orthographic globe as its display surface.
 | `public/world/index.html` | Canvas globe with its own copy of the engine |
 | `algohns/app_pages/6_world_simulation.py` | Globe embed + multi-seed analysis |
 
-`contagion.py` is separate from `supply_chain_graph.py` on purpose: that
-module *mines* filings and renders them, this one *propagates shocks*
-through a graph you already have. Different responsibilities.
-
 ### The choice that carries the weight: the world is portfolio-independent
 
 Nothing in the simulated world depends on what you hold. That buys three
@@ -156,7 +102,7 @@ things at once:
 
 1. the portfolio is editable **mid-run** and the P&L re-derives instantly,
    because valuation is a cheap reduction over an already-computed world;
-2. two portfolios are comparable on the **identical** path — the only
+2. two portfolios are comparable on the **identical** path: the only
    comparison that isolates the portfolio rather than the luck;
 3. the heavy maths precomputes in Python while the browser replays, which is
    what keeps the globe at frame rate.
@@ -166,7 +112,7 @@ things at once:
 Macro shocks are **spread** across the event window; company shocks **jump**
 on the day. An earnings miss gaps the stock in one session; a recession's
 -17% materialises over quarters. Applying macro shocks as daily jumps
-compounded multiplicatively into an implausible right tail — a first run put
+compounded multiplicatively into an implausible right tail: a first run put
 the 90th percentile of 5-year market returns at **+209%**.
 
 ### The catalogue is not drift-neutral
@@ -184,7 +130,7 @@ re-derives itself whenever the catalogue changes.
 Across 40-150 seeds: realised volatility **16.0%** against the 16%
 parameter; 5-year median **+32.8%** against the **+32.1%** implied by the
 *geometric* drift (7% - 16%²/2). Comparing against the arithmetic drift
-compounded (+40.3%) made a correct calibration look broken — the benchmark
+compounded (+40.3%) made a correct calibration look broken: the benchmark
 was wrong, not the model. Bankruptcies land around 1.5x the base rate, which
 is what stressed large caps should do.
 
@@ -192,8 +138,8 @@ is what stressed large caps should do.
 
 **The engine exists twice.** Python is the reference implementation and the
 tested one; the browser copy is the interactive preview. Two implementations
-of one model drift apart. Reconciling them — ideally by having the JS read a
-golden path produced by Python in CI — is outstanding work, and until it
+of one model drift apart. Reconciling them: ideally by having the JS read a
+golden path produced by Python in CI: is outstanding work, and until it
 exists the browser numbers are indicative.
 
 **No historical validation.** The propagation is internally consistent and

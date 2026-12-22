@@ -202,6 +202,17 @@ def test_live_market_prefers_ibkr_and_works_without_it():
 
 
 # ------------------------------------------------------------- stocks
+_ROW = {"regularMarketPrice": 102.0, "regularMarketPreviousClose": 100.0,
+        "regularMarketTime": 1797886949, "bid": 101.9, "ask": 0.0}
+
+
+def test_quote_from_a_yahoo_record():
+    q = qt.quote_from_row("AAPL", _ROW)
+    assert q.price == 102.0 and q.change_pct == pytest.approx(2.0)
+    assert q.bid == 101.9 and q.ask is None          # Yahoo sends 0 for "none"
+    assert qt.quote_from_row("NOPE", {"symbol": "NOPE"}) is None
+
+
 def _bars():
     idx = pd.to_datetime(["2026-12-18 20:45", "2026-12-21 15:00",
                           "2026-12-21 15:15"], utc=True)
@@ -213,15 +224,23 @@ def test_quotes_from_bars_use_each_symbols_own_last_bar():
     got = qt.quotes_from_bars(_bars(), ["AAPL", "BRK.B", "NOPE"])
     assert set(got) == {"AAPL", "BRK.B"}
     assert got["AAPL"].price == 102.0 and got["AAPL"].prev_close == 100.0
-    assert got["AAPL"].change_pct == pytest.approx(2.0)
     assert got["BRK.B"].ts == got["AAPL"].ts - 900
+
+
+def test_bars_answer_when_the_quote_service_refuses(monkeypatch):
+    def refuse(symbols):
+        raise RuntimeError("429")
+    monkeypatch.setattr(qt, "_yahoo_cache", {})
+    monkeypatch.setattr(dp, "yahoo_quotes", refuse)
+    monkeypatch.setattr(dp, "download_close", lambda t, **k: _bars())
+    assert qt.stock_quotes(["AAPL"])["AAPL"].price == 102.0
 
 
 def test_stock_quotes_batch_yahoo_and_remember(monkeypatch):
     calls = []
     monkeypatch.setattr(qt, "_yahoo_cache", {})
-    monkeypatch.setattr(dp, "download_close",
-                        lambda t, **k: calls.append(list(t)) or _bars())
+    monkeypatch.setattr(dp, "yahoo_quotes",
+                        lambda t: calls.append(list(t)) or {s: _ROW for s in t})
     got = qt.stock_quotes([" aapl", "BRK.B", "AAPL"])
     assert got["AAPL"].source == "Yahoo" and calls == [["AAPL", "BRK.B"]]
     qt.stock_quotes(["AAPL"])

@@ -1,4 +1,4 @@
-# Algohns V12 — container image for the Streamlit dashboard.
+# Algohns V12: container image for the Streamlit dashboard.
 #
 # Pinned to Python 3.11 on purpose: Streamlit Cloud runs bleeding-edge Python
 # (3.14 at time of writing), whose pyarrow/Arrow type-inference path breaks on
@@ -19,9 +19,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
-RUN pip install -r requirements.txt \
-    && python -m spacy download en_core_web_sm || true
+# The full set: docker-compose.yml runs Celery from this same image, and the
+# Interactive Brokers client is only useful on a machine you control.
+COPY requirements.txt requirements-full.txt ./
+RUN pip install -r requirements-full.txt
 
 COPY . .
 

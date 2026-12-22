@@ -23,7 +23,11 @@ from algohns.modules.bond_providers import (
     parse_bond_csv,
     parse_bond_table,
 )
-from algohns.modules.bond_data import BondScreener, load_lseg_bundled
+from algohns.modules.bond_data import (
+    BondScreener,
+    italian_sovereigns_only,
+    load_lseg_bundled,
+)
 
 
 def _page(rows_html: str, *, nav=True) -> str:
@@ -179,6 +183,44 @@ class TestLoadUniverse:
         assert status.startswith("live:")
 
 
+class TestSovereignSource:
+    """The registry at live marks, with the market replaced by a fixed one."""
+
+    @pytest.fixture
+    def marked(self, monkeypatch):
+        from algohns.modules import quotes, sovereign_bonds as sb
+
+        class Fixed:
+            def bond_marks(self, codes=None):
+                up = {t: y + 0.10 for t, y in sb.benchmark_curve("US").items()}
+                return sb.mark_registry({"US": up}, {"US": "LIVE"},
+                                        on=sb.registry_date())
+        monkeypatch.setattr(quotes, "live_market", Fixed)
+        bonds, status = load_universe("sovereign")
+        assert status == "live:sovereign"
+        return bonds
+
+    def test_covers_every_country_and_says_where_each_level_comes_from(self, marked):
+        from algohns.modules import sovereign_bonds as sb
+        assert len(marked) == len(sb.registry())
+        assert {b.market for b in marked if b.country == "US"} == {"LIVE"}
+        assert {b.market for b in marked if b.country != "US"} == {"SEED"}
+
+    def test_engine_yield_equals_the_mark_for_every_bond(self, marked):
+        """Two separate pricers must agree, 50-year bonds included."""
+        from algohns.modules import sovereign_bonds as sb
+        up = {t: y + 0.10 for t, y in sb.benchmark_curve("US").items()}
+        want = {m.bond.isin: m.yield_pct for m in sb.mark_registry(
+            {"US": up}, {"US": "LIVE"}, on=sb.registry_date())}
+        view = BondScreener().build_table(marked, settlement=sb.registry_date())
+        for isin, ytm in zip(view["ISIN"], view["YTM%"]):
+            assert ytm == pytest.approx(want[isin], abs=0.06), isin
+
+    def test_no_reference_columns_for_a_source_without_references(self, marked):
+        view = BondScreener().build_table(marked)
+        assert "QuoteDate" in view.columns and "LSEG Yld%" not in view.columns
+
+
 class TestLSEGBundled:
     """The committed LSEG snapshot loads offline and carries cross-check data.
 
@@ -234,6 +276,13 @@ class TestSovereignFilter:
         for n in ["BTP Tf 3.85% Lg34", "BOT 2025", "CCT-EU 2030", "CTZ 2026",
                   "BTP Italia Nov28"]:
             assert is_italian_sovereign(n), n
+
+    def test_keeps_the_republic_as_data_vendors_write_it(self):
+        """The archive source used to come out empty with the filter on."""
+        view = BondScreener().build_table(load_lseg_bundled())
+        kept = italian_sovereigns_only(view)
+        assert 100 < len(kept) < len(view)
+        assert not kept["Name"].str.contains("Municipality|Province|Region").any()
 
     def test_rejects_non_state_issuers(self):
         from algohns.modules.bond_data import is_italian_sovereign

@@ -16,14 +16,11 @@ them.
 """
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 from .world_events import EVENT_CATALOGUE, expected_event_market_drift
-from .world_forward import ForwardConfig, WorldTimeline, build_world, simulate_world
+from .world_forward import WorldTimeline, build_world
 from .world_universe import COMPANIES, COUNTRIES
 
-__all__ = ["timeline_to_payload", "write_world_payload", "DEFAULT_PORTFOLIO"]
+__all__ = ["timeline_to_payload", "export_static_world", "DEFAULT_PORTFOLIO"]
 
 DEFAULT_PORTFOLIO: dict[str, float] = {
     "AAPL": 0.12, "MSFT": 0.12, "NVDA": 0.10, "GOOGL": 0.08,
@@ -143,22 +140,6 @@ def timeline_to_payload(
         "events": timeline.news_for(portfolio),
         "defaultPortfolio": portfolio,
     }
-
-
-def write_world_payload(
-    path: str | Path,
-    *,
-    config: ForwardConfig | None = None,
-    portfolio: dict[str, float] | None = None,
-) -> dict:
-    """Simulate a world and write its payload to `path`."""
-    graph = build_world()
-    timeline = simulate_world(graph, config or ForwardConfig())
-    payload = timeline_to_payload(timeline, portfolio=portfolio)
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(payload, separators=(",", ":")))
-    return payload
 
 
 def export_static_world() -> dict:

@@ -4,7 +4,8 @@ Loops on a fixed interval and trades the **enabled** strategies from the shared
 strategy store:
 
 * **HFT** (section ``HFT``) — on 1-minute bars, on the main Alpaca account;
-  long when the signal turns +1 and flat, close when it turns -1 and held.
+  long when the signal turns +1 and flat, close when it turns -1 and held,
+  within the limits of the risk profile saved on the HFT page.
 * **PM** (section ``PM``) — a once-a-day rebalance at the open, on the PM
   account (``ALPACA_PM_*`` with fallback), re-screening the saved rules.
 
@@ -25,11 +26,13 @@ import logging
 import os
 import time
 
+import pandas as pd
+
 from ..config import get_settings
 from ..core import strategy_store as store
 from ..core.data_providers import get_market_data
+from ..modules import fundamentals, hft_risk, pm_screen
 from ..modules import hft_strategies as hft
-from ..modules import pm_screen
 from ..modules.alpaca_execution import AlpacaExecutionEngine, OrderTicket
 
 log = logging.getLogger("algohns.runner")
@@ -42,89 +45,92 @@ def _truthy(name: str, default: bool = False) -> bool:
     return v.strip().lower() in ("1", "true", "yes", "on")
 
 
-def _held_qty(engine: AlpacaExecutionEngine) -> dict[str, float]:
-    out: dict[str, float] = {}
-    for p in engine.positions():
-        try:
-            out[str(p.get("symbol"))] = float(p.get("qty", 0) or 0)
-        except Exception:  # noqa: BLE001
-            continue
-    return out
-
-
-def _decide_hft_orders(signals: dict[str, int], held: dict[str, float],
-                       notional: float) -> list[OrderTicket]:
-    """Pure decision — long on +1 when flat, close on -1 when held.
-
-    Stocks are traded long/flat only (no shorting), which also sidesteps a lot
-    of borrow/PDT edge cases. Returns the order tickets to send.
-    """
-    tickets: list[OrderTicket] = []
-    for sym, sig in signals.items():
-        pos = held.get(sym, 0.0)
-        if sig == 1 and pos <= 0:
-            tickets.append(OrderTicket(symbol=sym, notional=float(notional), side="buy"))
-        elif sig == -1 and pos > 0:
-            tickets.append(OrderTicket(symbol=sym, qty=pos, side="sell"))
-    return tickets
-
-
-def _close_series(raw, symbol):
-    if raw is None or getattr(raw, "empty", True):
+def _close_series(raw: pd.DataFrame, symbol: str) -> pd.Series | None:
+    """One symbol's closes, or None when the download has no bars for it."""
+    if raw is None or raw.empty or symbol not in raw.columns:
         return None
-    cols = getattr(raw, "columns", [])
-    s = raw[symbol] if symbol in cols else raw.iloc[:, 0]
-    import pandas as pd
-    return pd.to_numeric(s, errors="coerce").dropna()
+    s = pd.to_numeric(raw[symbol], errors="coerce").dropna()
+    return None if s.empty else s
 
 
-def run_hft_cycle(dry: bool) -> dict:
-    """One HFT pass over every enabled HFT strategy (main account)."""
+def run_hft_cycle(dry: bool, state: dict | None = None) -> dict:
+    """One HFT pass over every enabled HFT strategy (main account).
+
+    The bars of every strategy are downloaded in one request, stops run first,
+    and a stock traded once in a cycle is left alone by the other strategies.
+    """
+    state = {} if state is None else state
     settings = get_settings()
     if not settings.alpaca_configured:
         return {"hft": "skipped: main Alpaca keys not set"}
+    strategies = [s for s in store.list_strategies("HFT") if s.enabled]
+    if not strategies:
+        return {"hft": "no enabled HFT strategies"}
     eng = AlpacaExecutionEngine()  # main account == HFT
     clock = eng.clock()
     if not clock.get("is_open", False):
         return {"hft": "skipped: market closed", "next_open": clock.get("next_open")}
 
-    md = get_market_data()
-    held = _held_qty(eng)
-    open_keys = eng.open_order_keys() if not dry else set()
+    today = dt.date.today().isoformat()
+    if state.get("stop_day") != today:
+        state["stop_day"], state["stopped"] = today, set()
+    risk = hft_risk.load_profile()
+    equity = float(eng.account().get("equity", 0) or 0)
+    held = hft_risk.holdings_from(eng.positions())
+    working = eng.open_order_keys()
+    done = {sym for sym, _ in working}      # an order on it is still open
+
+    def send(tickets: list[OrderTicket], who: str) -> int:
+        sent = 0
+        for t in tickets:
+            if t.symbol in done:
+                continue
+            if not dry:
+                try:
+                    eng.submit_order(t)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("HFT %s %s: order error %s", who, t.symbol, exc)
+                    continue
+            done.add(t.symbol)
+            sent += 1
+            if t.side == "sell":
+                held.pop(t.symbol, None)
+            else:                           # counts towards the next strategy
+                held[t.symbol] = hft_risk.Holding(0.0, float(t.notional or 0), None)
+        return sent
+
+    stops = hft_risk.stop_orders(held, risk)
+    n_stops = send(stops, "stop")
+    state["stopped"] |= {t.symbol for t in stops}
+
+    symbols = sorted({s for strat in strategies for s in strat.params.get("symbols", [])})
+    try:
+        bars = get_market_data().history(symbols, period="5d", interval="1m")
+    except Exception as exc:  # noqa: BLE001
+        return {"hft": f"no 1-minute bars: {exc}", "stops": n_stops}
+    closes = {s: c for s in symbols if (c := _close_series(bars, s)) is not None}
+    vols = {s: hft_risk.annual_vol_pct(c) for s, c in closes.items()}
+
     results = []
-    for strat in store.list_strategies("HFT"):
-        if not strat.enabled:
-            continue
+    for strat in strategies:
         p = strat.params
-        builtin = p.get("builtin")
-        syms = p.get("symbols", [])
-        notional = float(p.get("notional", 1000))
         run_params = {k: v for k, v in p.items()
                       if k not in ("builtin", "symbols", "notional", "select")}
         signals: dict[str, int] = {}
-        for sym in syms:
-            try:
-                close = _close_series(md.history([sym], period="5d", interval="1m"), sym)
-                if close is not None and not close.empty:
-                    signals[sym] = hft.latest_signal(builtin, close, run_params)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("HFT %s %s: data error %s", strat.name, sym, exc)
-        tickets = _decide_hft_orders(signals, held, notional)
-        sent = 0
-        for t in tickets:
-            if (t.symbol, t.side) in open_keys:
-                continue
-            if dry:
-                sent += 1
+        for sym in p.get("symbols", []):
+            if sym not in closes:
                 continue
             try:
-                eng.submit_order(t)
-                sent += 1
+                signals[sym] = hft.latest_signal(p.get("builtin"), closes[sym], run_params)
             except Exception as exc:  # noqa: BLE001
-                log.warning("HFT %s %s: order error %s", strat.name, t.symbol, exc)
+                log.warning("HFT %s %s: signal error %s", strat.name, sym, exc)
+        tickets, refused = hft_risk.signal_orders(
+            signals, held, float(p.get("notional", 1000)), risk, equity, vols,
+            blocked=done | state["stopped"])
         results.append({"strategy": strat.name, "signals": signals,
-                        "orders": sent, "dry": dry})
-    return {"hft": results or "no enabled HFT strategies"}
+                        "orders": send(tickets, strat.name),
+                        "held_back": refused, "dry": dry})
+    return {"hft": results, "stops": n_stops}
 
 
 def run_pm_daily(dry: bool, state: dict) -> dict:
@@ -141,10 +147,11 @@ def run_pm_daily(dry: bool, state: dict) -> dict:
     if state.get("pm_last") == today:
         return {"pm": "skipped: already rebalanced today"}
 
+    strategies = [s for s in store.list_strategies("PM") if s.enabled]
+    if any(not s.params.get("full_db") for s in strategies):
+        fundamentals.refresh_if_older_than(days=7)
     results = []
-    for strat in store.list_strategies("PM"):
-        if not strat.enabled:
-            continue
+    for strat in strategies:
         try:
             weights = pm_screen.weights_from_params(strat.params)
         except Exception as exc:  # noqa: BLE001
@@ -188,7 +195,7 @@ def main() -> None:
     state: dict = {}
     while True:
         try:
-            log.info("%s", run_hft_cycle(dry))
+            log.info("%s", run_hft_cycle(dry, state))
             log.info("%s", run_pm_daily(dry, state))
         except Exception as exc:  # noqa: BLE001
             log.exception("cycle error: %s", exc)

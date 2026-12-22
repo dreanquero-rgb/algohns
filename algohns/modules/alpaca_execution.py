@@ -81,42 +81,12 @@ class AlpacaExecutionEngine:
         # Guardrail: confirm the connected account is a paper account.
         return _to_dict(acct)
 
-    def is_paper_account(self) -> bool:
-        """Verify connectivity to the paper endpoint (client forces paper=True)."""
-        try:
-            self.account()
-            return True
-        except Exception:  # noqa: BLE001
-            return False
-
     def clock(self) -> dict[str, Any]:
         """Market clock (open/closed, next open/close)."""
         try:
             return _to_dict(self.client.get_clock())
         except Exception as exc:  # noqa: BLE001
             return {"error": str(exc)}
-
-    def tradable_symbols(self) -> set[str]:
-        """Symbols Alpaca can actually trade (active, tradable US equities).
-
-        Alpaca only trades US-listed equities, so a foreign listing such as
-        ``3690N.MX`` or ``WMT.DE`` is rejected with code 42210000 ("asset not
-        found"). This lets the caller skip untradable instruments *before* an
-        order is sent instead of erroring on them. Returns an empty set on any
-        failure, so the caller falls back to attempting the orders (each guarded
-        individually).
-        """
-        requests = require(_requests)
-        enums = require(_enums)
-        try:
-            req = requests.GetAssetsRequest(
-                status=enums.AssetStatus.ACTIVE,
-                asset_class=enums.AssetClass.US_EQUITY,
-            )
-            return {a.symbol for a in self.client.get_all_assets(req)
-                    if getattr(a, "tradable", False)}
-        except Exception:  # noqa: BLE001
-            return set()
 
     # ------------------------------------------------- trading suspension
     def account_configurations(self) -> dict[str, Any]:

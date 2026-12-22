@@ -1,48 +1,50 @@
-"""Algorithmic stock selection for the HFT section — pick the universe, don't type it.
+"""Algorithmic stock selection for the HFT section: which stocks to trade.
 
-Instead of entering tickers by hand, an HFT strategy screens a base universe
-(S&P 500 — bundled offline and US-tradable) by **sector** and ranks it by a
-**short-term statistic** (momentum, mean-reversion, volatility), then trades the
-top N names. The intraday engine (hft_strategies) then decides *when* to trade
-them; this module decides *which*.
-
-Fundamentals (EPS/PE/ratios) are not available for the whole market, so the
-variables here are the ones computable from prices + the bundled sector map:
-sector, return over a lookback, and realized volatility.
+Instead of entering tickers by hand, an HFT strategy screens the measured
+universe (S&P 500 and large ADRs, see :mod:`.fundamentals`) by **sector**, ranks
+it by one variable and keeps the top N. The variable is either a short-term
+statistic computed from fresh prices (momentum, mean reversion, volatility) or a
+fundamental one (P/E, dividend yield, beta). The intraday engine
+(hft_strategies) then decides *when* to trade them.
 """
 from __future__ import annotations
 
 import pandas as pd
 
-from .reference_data import sp500_constituents
+from . import fundamentals
 
-__all__ = ["METRICS", "sp500_sectors", "candidate_symbols", "select", "rank"]
+__all__ = ["METRICS", "FUNDAMENTAL", "sectors", "candidate_symbols", "select", "rank"]
 
 # Ranking variables available for picking the universe.
 METRICS = {
-    "momentum": "Momentum — return più alto nel periodo (titoli forti)",
-    "mean_reversion": "Mean reversion — return più basso (ipervenduti)",
-    "high_volatility": "Alta volatilità — più movimento intraday",
-    "low_volatility": "Bassa volatilità — più stabili",
+    "momentum": "Momentum: return più alto nel periodo (titoli forti)",
+    "mean_reversion": "Mean reversion: return più basso (ipervenduti)",
+    "high_volatility": "Alta volatilità: più movimento intraday",
+    "low_volatility": "Bassa volatilità: più stabili",
+    "low_pe": "P/E più basso (utili positivi)",
+    "high_dividend": "Dividendo più alto",
+    "high_beta": "Beta più alto: amplificano il mercato",
 }
+# Metrics read from the fundamentals table: (column, ascending).
+FUNDAMENTAL = {"low_pe": ("pe", True), "high_dividend": ("dividend_yield", False),
+               "high_beta": ("beta", False)}
 
 
-def sp500_sectors() -> list[str]:
-    """The GICS sectors present in the bundled S&P 500 list."""
-    df = sp500_constituents()
-    if df.empty or "GICS Sector" not in df.columns:
-        return []
-    return sorted(df["GICS Sector"].dropna().unique().tolist())
+def _candidates(sectors: list[str] | None) -> pd.DataFrame:
+    df = fundamentals.universe()
+    return df[df["sector"].isin(sectors)] if sectors and not df.empty else df
+
+
+def sectors() -> list[str]:
+    """The GICS sectors of the universe."""
+    df = _candidates(None)
+    return [] if df.empty else sorted(df["sector"].unique())
 
 
 def candidate_symbols(sectors: list[str] | None = None) -> list[str]:
-    """S&P 500 tickers, optionally restricted to the given sectors."""
-    df = sp500_constituents()
-    if df.empty or "Symbol" not in df.columns:
-        return []
-    if sectors:
-        df = df[df["GICS Sector"].isin(sectors)]
-    return df["Symbol"].astype(str).str.upper().str.strip().tolist()
+    """Tickers of the universe, optionally restricted to the given sectors."""
+    df = _candidates(sectors)
+    return [] if df.empty else df["ticker"].tolist()
 
 
 def rank(prices: pd.DataFrame, metric: str, lookback: int, n: int) -> list[str]:
@@ -71,12 +73,21 @@ def rank(prices: pd.DataFrame, metric: str, lookback: int, n: int) -> list[str]:
 
 
 def select(sectors: list[str] | None, metric: str, lookback_days: int = 21,
-           n: int = 10, period: str = "3mo") -> list[str]:
-    """Resolve the HFT universe: filter by sector, fetch prices, rank, pick N."""
+           n: int = 10) -> list[str]:
+    """Resolve the HFT universe: filter by sector, rank by ``metric``, pick N."""
+    if metric in FUNDAMENTAL:
+        column, ascending = FUNDAMENTAL[metric]
+        df = _candidates(sectors)
+        if df.empty:
+            return []
+        ranked = df.dropna(subset=[column]).sort_values(column, ascending=ascending)
+        return ranked["ticker"].head(int(n)).tolist()
     syms = candidate_symbols(sectors)
     if not syms:
         return []
     # Lazy import so this module stays importable without the data stack.
     from ..core.data_providers import get_market_data
+    # 120 trading days, the longest lookback offered, do not fit in 3 months.
+    period = "3mo" if lookback_days <= 55 else "1y"
     prices = get_market_data().history(syms, period=period, interval="1d")
     return rank(prices, metric, lookback_days, n)

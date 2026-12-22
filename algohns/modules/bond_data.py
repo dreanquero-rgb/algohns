@@ -26,7 +26,6 @@ import re
 from typing import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from pathlib import Path
 
 import pandas as pd
 
@@ -75,6 +74,7 @@ class ScreenerBond:
     lseg_mod_duration: float | None = None  # provider modified duration
     gspread: float | None = None            # G-spread over swaps, bps
     quote_date: str | None = None           # ISO date of the provider quote
+    freq: int | None = None                 # coupons per year, when known
 
 
 # ---------------------------------------------------------------------------
@@ -219,8 +219,7 @@ def fetch_mot_list(market: str, timeout: int = 25) -> list[ScreenerBond]:
         raise RuntimeError("requests/beautifulsoup4 not installed")
 
     cfg = MOT_LISTS[market]
-    settings = get_settings()
-    headers = {"User-Agent": settings.sec_user_agent or "Mozilla/5.0 (Algohns)"}
+    headers = {"User-Agent": "Mozilla/5.0 (Algohns)"}
     resp = _requests.get(cfg["url"], params={"lang": "en"}, headers=headers, timeout=timeout)
     resp.raise_for_status()
     soup = _bs4.BeautifulSoup(resp.text, "html.parser")
@@ -436,44 +435,36 @@ SCREENER_COLUMNS: list[str] = [
 
 
 class BondScreener:
-    """Fetches the universe and computes the analytics table."""
+    """Computes the analytics table of a bond universe."""
 
     def __init__(self) -> None:
         self.engine = BondEngine()
 
-    def load_universe(self, markets: list[str] | None = None) -> tuple[list[ScreenerBond], str]:
-        """Return (bonds, source) where source is 'live' or 'sample'."""
-        markets = markets or list(MOT_LISTS.keys())
-        bonds: list[ScreenerBond] = []
-        errors = 0
-        for m in markets:
-            try:
-                bonds.extend(fetch_mot_list(m))
-            except Exception:  # noqa: BLE001 - any failure falls back
-                errors += 1
-        if bonds:
-            return bonds, "live"
-        return load_sample(), "sample"
-
     def build_table(self, bonds: list[ScreenerBond], tax_key: str = "IT_GOV_WHITELIST",
                     settlement: date | None = None) -> pd.DataFrame:
-        """Compute the full screener DataFrame for the given tax profile."""
-        settlement = settlement or date.today()
+        """Compute the full screener DataFrame for the given tax profile.
+
+        ``Years`` runs from ``settlement`` (default: today). A bond that carries
+        its quote date is priced on that date, because an old price settled
+        today would give a yield nobody ever quoted.
+        """
+        today = settlement or date.today()
         # Provider cross-check columns are appended only when the universe
         # actually carries them (the LSEG snapshot), so the standard schema
         # (SCREENER_COLUMNS) stays untouched for every other source.
         has_lseg = any(
             b.lseg_yield is not None or b.lseg_mod_duration is not None
-            or b.gspread is not None or b.quote_date is not None
+            or b.gspread is not None
             for b in bonds
         )
+        has_dates = any(b.quote_date for b in bonds)
         recs: list[dict] = []
         for b in bonds:
             rec = {
                 "ISIN": b.isin, "Name": b.name, "Mkt": b.market, "Country": b.country,
                 "Type": b.type, "Coupon%": b.coupon, "Price": b.price,
                 "Maturity": b.maturity.isoformat() if b.maturity else None,
-                "Years": round((b.maturity - settlement).days / 365.25, 2) if b.maturity else None,
+                "Years": round((b.maturity - today).days / 365.25, 2) if b.maturity else None,
                 "Curr": b.currency,
                 # Analytics columns are always present (None when not computable)
                 # so downstream sorting/filtering never hits a missing column.
@@ -486,17 +477,23 @@ class BondScreener:
                 # small number means the ICMA engine agrees with LSEG.
                 rec.update({
                     "LSEG Yld%": b.lseg_yield, "LSEG ModDur": b.lseg_mod_duration,
-                    "G-Spread": b.gspread, "YTMΔ(bps)": None, "QuoteDate": b.quote_date,
+                    "G-Spread": b.gspread, "YTMΔ(bps)": None,
                 })
+            if has_dates:
+                rec["QuoteDate"] = b.quote_date
+            settle = settlement or _parse_date(b.quote_date or "") or today
             # Compute yields only for priced, fixed-coupon bonds with a future maturity.
-            if b.price and b.maturity and b.maturity > settlement and b.type in ("govt", "eurobond") and b.coupon is not None:
+            if b.price and b.maturity and b.maturity > settle and b.type in ("govt", "eurobond") and b.coupon is not None:
                 try:
-                    freq = MOT_LISTS.get(b.market, {}).get("freq", 2) or 2
+                    freq = b.freq or MOT_LISTS.get(b.market, {}).get("freq") or 2
                     bond = Bond(
                         face_value=100.0, coupon_rate=(b.coupon or 0) / 100.0,
-                        frequency=int(freq) if freq else 1,
-                        issue_date=date(max(b.maturity.year - 30, 1990), 1, 1),
-                        maturity_date=b.maturity, settlement_date=settlement,
+                        frequency=int(freq),
+                        # Unknown here and only bounds the coupon schedule: any
+                        # date before the current coupon period gives the same
+                        # result, one after it would drop coupons (50-year bonds).
+                        issue_date=date(settle.year - 2, 1, 1),
+                        maturity_date=b.maturity, settlement_date=settle,
                         clean_price=float(b.price), isin=b.isin, name=b.name,
                     )
                     res = self.engine.analyse(bond, tax_key=tax_key)
@@ -540,6 +537,8 @@ _SOVEREIGN_RE = re.compile(
 )
 _SOVEREIGN_CONTAINS = ("REPUBBLICA ITALIANA", "BTP ITALIA", "BTP EUR",
                        "ITALY GOVT", "BUONI DEL TESORO", "BUONI ORDINARI DEL TESORO")
+# How data vendors write the Republic itself: "Italy 3.85% 07/2034".
+_VENDOR_ITALY_RE = re.compile(r"^ITALY\s+\d", re.IGNORECASE)
 
 
 def is_italian_sovereign(name: str | None, isin: str | None = None) -> bool:
@@ -551,7 +550,7 @@ def is_italian_sovereign(name: str | None, isin: str | None = None) -> bool:
     n = (name or "").upper().strip()
     if not n:
         return False
-    if _SOVEREIGN_RE.match(n):
+    if _SOVEREIGN_RE.match(n) or _VENDOR_ITALY_RE.match(n):
         return True
     return any(k in n for k in _SOVEREIGN_CONTAINS)
 

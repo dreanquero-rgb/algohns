@@ -20,12 +20,14 @@ class TestRegistry:
     def test_every_market_names_its_instrument_and_series(self):
         for code, m in gc.MARKETS.items():
             assert m.code == code and m.name and m.instrument and m.currency
-            assert m.fred_10y and m.fred_10y.startswith("IRLTLT01")
+            # The OECD publishes no 10-year series for Brazil and Turkey.
+            assert (m.fred_10y or "IRLTLT01").startswith("IRLTLT01")
+            assert m.fred_10y or code in ("BR", "TR")
             assert m.lseg_file and m.lseg_file.endswith(".csv")
 
-    def test_core_markets_are_covered(self):
-        for code in ("IT", "DE", "FR", "ES", "GB", "US", "JP"):
-            assert code in gc.MARKETS
+    def test_every_registry_country_is_a_market(self):
+        from algohns.modules import sovereign_bonds as sb
+        assert {b.country for b in sb.registry()} == set(gc.MARKETS)
 
     def test_us_curve_series_span_bills_to_thirty_years(self):
         tenors = sorted(gc.FRED_US_CURVE)
@@ -194,19 +196,49 @@ class TestFredPath:
 
 # ------------------------------------------------------------ assembly
 class TestAssembly:
-    def test_term_structures_report_missing_markets_instead_of_hiding_them(self):
+    def test_every_market_has_a_curve_from_committed_data(self):
         curves, notes = gc.load_term_structures(allow_live=False)
-        assert any(c.code == "IT" for c in curves)
-        # Every market without an export must be explained, not silently absent.
-        assert len(notes) >= 5
-        assert any("lseg_curves" in n for n in notes)
+        assert [c.code for c in curves] == list(gc.MARKETS) and not notes
+        for c in curves:
+            assert c.source == "archive" and c.fit is not None, c.code
+            # Turkey's inverted front end is the only shape Nelson-Siegel
+            # follows loosely.
+            assert c.fit.rmse < (0.25 if c.code == "TR" else 0.07), c.code
+
+    def test_curve_goes_through_the_benchmark_bonds(self):
+        from algohns.modules import sovereign_bonds as sb
+        for code in ("US", "DE", "FR", "JP"):
+            curve = gc.marks_term_structure(code)
+            bond = sb.benchmarks(code)[10]
+            assert curve.yield_at(bond.years(bond.as_of)) == pytest.approx(
+                bond.yield_pct, abs=0.05)
+
+    def test_live_marks_move_the_curve_and_name_their_source(self):
+        from algohns.modules import sovereign_bonds as sb
+        base = gc.marks_term_structure("DE")
+        up = {t: y + 0.20 for t, y in sb.benchmark_curve("DE").items()}
+        moved = gc.marks_term_structure(
+            "DE", sb.mark_registry({"DE": up}, {"DE": "ETF"}, codes=["DE"]))
+        assert moved.source == "ETF"
+        assert moved.yield_at(10) - base.yield_at(10) == pytest.approx(0.20, abs=0.02)
+
+    def test_no_yield_is_reported_far_beyond_the_longest_bond(self):
+        brazil = gc.marks_term_structure("BR")
+        assert brazil.yield_at(10) is not None and brazil.yield_at(30) is None
+
+    def test_missing_market_is_explained_and_export_is_the_fallback(self, monkeypatch):
+        from algohns.modules import sovereign_bonds as sb
+        monkeypatch.setattr(sb, "mark_registry", lambda *a, **k: [])
+        curves, notes = gc.load_term_structures(["IT", "DE"], allow_live=False)
+        assert [(c.code, c.source) for c in curves] == [("IT", "lseg")]
+        assert len(notes) == 1 and "Germany" in notes[0] and "lseg_curves" in notes[0]
 
     def test_spread_table_quotes_against_the_benchmark(self):
         curves, _ = gc.load_term_structures(["IT"], allow_live=False)
         table = gc.spread_table(curves, benchmark="IT")
         assert list(table["Market"]) == ["Italy"]
         assert table["Spread vs IT (bps)"].iloc[0] == pytest.approx(0.0)
-        assert table["Source"].iloc[0] == "lseg"
+        assert table["Source"].iloc[0] == "archive"
 
     def test_spread_is_none_when_the_benchmark_is_absent(self):
         curves, _ = gc.load_term_structures(["IT"], allow_live=False)

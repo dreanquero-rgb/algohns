@@ -1,10 +1,10 @@
-"""② Auto-Trading · HFT — statistical intraday strategies on 1-minute bars.
+"""② Auto-Trading · HFT: statistical intraday strategies on 1-minute bars.
 
 A section of its own, fully separate from Portfolio Management: its strategies
 live under section ``HFT`` in the strategy store and never show up in PM. The
 engine here reacts to recent 1-minute bars and trades a dedicated Alpaca paper
-account. For now it runs *while the app is open* — see the footer for how to run
-it 24/7 on a free Oracle VM.
+account. The page runs *while the app is open*; ``algohns.workers.runner`` does
+the same around the clock on a free Oracle VM.
 """
 from __future__ import annotations
 
@@ -15,17 +15,18 @@ from algohns import charts as ch
 from algohns.config import get_settings
 from algohns.core import strategy_store as store
 from algohns.core.data_providers import get_market_data
-from algohns.core.persistence import load_state, save_state
-from algohns.modules import hft_strategies as hft
+from algohns.core.persistence import save_state
+from algohns.modules import hft_risk
 from algohns.modules import hft_select as hsel
-from algohns.modules.alpaca_execution import AlpacaExecutionEngine, OrderTicket
+from algohns.modules import hft_strategies as hft
+from algohns.modules.alpaca_execution import AlpacaExecutionEngine
 from algohns.ui import header
 
 SECTION = "HFT"
 
 header(
     "Auto-Trading · HFT",
-    "Statistico — strategie intraday su barre a 1 minuto, conto Alpaca dedicato.",
+    "Strategie statistiche intraday su barre a 1 minuto, conto Alpaca dedicato.",
     "② HFT",
 )
 
@@ -54,17 +55,17 @@ with tab_lib:
     st.subheader("Nuova strategia HFT")
 
     # --- 1. Algorithmic universe selection (no manual tickers) --------------
-    st.markdown("**1 · Selezione automatica dei titoli** — li sceglie l'algoritmo")
-    st.caption("Universo: **S&P 500** (US-tradable). Filtra per settore e lascia "
-               "che l'algoritmo ordini per la variabile scelta e prenda i primi N. "
-               "(EPS/P-E non disponibili su tutto il mercato: le variabili qui sono "
-               "settore, return a breve e volatilità.)")
-    sectors_all = hsel.sp500_sectors()
+    st.markdown("**1 · Selezione automatica dei titoli**: li sceglie l'algoritmo")
+    st.caption("Universo: **S&P 500 e grandi ADR**, tutti negoziabili su Alpaca. "
+               "Filtra per settore e lascia che l'algoritmo ordini per la variabile "
+               "scelta e prenda i primi N.")
+    sectors_all = hsel.sectors()
     sel_sectors = st.multiselect("Settori (vuoto = tutti)", sectors_all)
     sc = st.columns(3)
     metric = sc[0].selectbox("Variabile di selezione", list(hsel.METRICS),
                              format_func=lambda k: hsel.METRICS[k])
-    lookback = sc[1].number_input("Lookback (giorni)", 5, 120, 21, 1)
+    lookback = sc[1].number_input("Lookback (giorni)", 5, 120, 21, 1,
+                                  disabled=metric in hsel.FUNDAMENTAL)
     n_names = sc[2].number_input("Quanti titoli", 1, 30, 10, 1)
     if st.button("🔎 Seleziona titoli ora"):
         with st.spinner("Scarico i prezzi e seleziono i titoli…"):
@@ -211,14 +212,14 @@ with tab_run:
         sig_map = st.session_state.get("_hft_sig", {})
         if rows:
             st.markdown("**Segnali sull'ultima barra**")
-            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
             focus = st.selectbox("Grafico simbolo", [r["symbol"] for r in rows])
             if focus in sig_map:
                 close, sig = sig_map[focus]
                 st.plotly_chart(
                     ch.line(close.rename(focus).to_frame(),
-                            title=f"{focus} — prezzo 1m"),
+                            title=f"{focus}, prezzo 1m"),
                     width="stretch")
                 bt = hft.quick_backtest(close, sig)
                 m = st.columns(3)
@@ -240,16 +241,23 @@ with tab_run:
                                        step=100.0, min_value=10.0)
             confirm = st.checkbox("Confermo l'invio di ordini paper su Alpaca")
             buys = [r["symbol"] for r in rows if r.get("signal") == "BUY ▲"]
-            st.caption(f"Ordini di acquisto proposti: {', '.join(buys) or '— nessuno'}")
+            st.caption(f"Segnali di acquisto: {', '.join(buys) or 'nessuno'}. "
+                       "Valgono i limiti della tab **Rischio**.")
             if st.button("🚀 Invia ordini BUY (paper)",
                          disabled=not (confirm and settings.alpaca_configured and buys)):
                 try:
                     engine = AlpacaExecutionEngine()
-                    results = []
-                    for sym in buys:
-                        tk = OrderTicket(symbol=sym, notional=float(notional), side="buy")
-                        results.append(engine.submit_order(tk))
+                    orders, refused = hft_risk.signal_orders(
+                        dict.fromkeys(buys, 1),
+                        hft_risk.holdings_from(engine.positions()),
+                        float(notional), hft_risk.load_profile(),
+                        float(engine.account().get("equity", 0) or 0),
+                        {s: hft_risk.annual_vol_pct(sig_map[s][0]) for s in buys},
+                        blocked={s for s, _ in engine.open_order_keys()})
+                    results = [engine.submit_order(tk) for tk in orders]
                     st.success(f"Inviati {len(results)} ordini paper.")
+                    for sym, why in refused.items():
+                        st.warning(f"{sym} non inviato: {why}.")
                     st.json(results)
                 except Exception as exc:  # noqa: BLE001
                     st.error(f"Errore invio ordini: {exc}")
@@ -261,25 +269,31 @@ with tab_run:
 # Statistical risk profile (distinct from PM's macro profile)
 # ---------------------------------------------------------------------------
 with tab_risk:
-    st.subheader("Profilo di rischio — statistico")
+    st.subheader("Profilo di rischio statistico")
     st.caption("Diverso da Portfolio Management (macro): qui ragioni in termini "
-               "di volatilità, esposizione e stop, non di orizzonte/allocazione.")
-    saved_risk = load_state("risk_HFT") or {}
+               "di volatilità, esposizione e stop, non di orizzonte/allocazione. "
+               "Questi limiti si applicano agli ordini del worker 24/7 e a quelli "
+               "inviati da questa pagina.")
+    risk = hft_risk.load_profile()
     c = st.columns(2)
     vol_target = c[0].number_input("Volatilità target annua (%)",
-                                   value=float(saved_risk.get("vol_target", 15.0)),
-                                   step=1.0, min_value=1.0)
+                                   value=risk.vol_target,
+                                   step=1.0, min_value=1.0,
+                                   help="Un titolo più volatile del target riceve "
+                                        "una posizione proporzionalmente più piccola.")
     max_pos = c[1].number_input("Max posizioni contemporanee",
-                                value=int(saved_risk.get("max_positions", 5)),
+                                value=risk.max_positions,
                                 step=1, min_value=1)
     stop = c[0].number_input("Stop per trade (%)",
-                             value=float(saved_risk.get("stop_pct", 1.0)),
-                             step=0.1, min_value=0.1)
+                             value=risk.stop_pct,
+                             step=0.1, min_value=0.1,
+                             help="Una posizione in perdita oltre questa soglia "
+                                  "viene venduta e non ricomprata in giornata.")
     gross = c[1].number_input("Esposizione lorda max (% equity)",
-                              value=float(saved_risk.get("max_gross", 100.0)),
+                              value=risk.max_gross,
                               step=5.0, min_value=1.0)
     if st.button("💾 Salva profilo statistico", type="primary"):
-        save_state("risk_HFT", {
+        save_state(hft_risk.STATE_KEY, {
             "vol_target": vol_target, "max_positions": int(max_pos),
             "stop_pct": stop, "max_gross": gross,
         })

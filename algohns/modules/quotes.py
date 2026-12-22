@@ -12,6 +12,7 @@ the Yahoo feed, so the Trading Simulation follows it without knowing about IBKR.
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Iterable
@@ -22,6 +23,8 @@ from ..config import get_settings
 from . import sovereign_bonds as sb
 from .ibkr_feed import IbkrFeed
 from .market_feed import FeedSnapshot, YahooRatesFeed, shared_feed
+
+log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +153,18 @@ _YAHOO_TTL_S = 45.0
 _yahoo_cache: dict[str, tuple[float, StockQuote | None]] = {}
 
 
+def quote_from_row(symbol: str, row: dict) -> StockQuote | None:
+    """A quote from one Yahoo record, or None when it carries no price."""
+    price = row.get("regularMarketPrice")
+    if not price:
+        return None
+    return StockQuote(
+        symbol=symbol, price=float(price),
+        prev_close=row.get("regularMarketPreviousClose") or None,
+        source="Yahoo", ts=row.get("regularMarketTime"),
+        bid=row.get("bid") or None, ask=row.get("ask") or None)
+
+
 def quotes_from_bars(close, symbols: Iterable[str]) -> dict[str, StockQuote]:
     """Last price and previous-session close from a frame of intraday closes."""
     out: dict[str, StockQuote] = {}
@@ -168,17 +183,32 @@ def quotes_from_bars(close, symbols: Iterable[str]) -> dict[str, StockQuote]:
     return out
 
 
+def _fetch_yahoo(symbols: list[str]) -> dict[str, StockQuote | None]:
+    """Yahoo's quote records (with bid and ask), or its 15-minute bars.
+
+    The quote service needs a session token that Yahoo hands out sparingly; the
+    chart service does not, so it answers when the first one refuses.
+    """
+    from ..core.data_providers import download_close, yahoo_quotes
+
+    try:
+        rows = yahoo_quotes(symbols)
+    except Exception as exc:  # noqa: BLE001 - rate limited or offline
+        log.info("Yahoo quotes refused, using bars: %s", exc)
+        return quotes_from_bars(
+            download_close(symbols, period="5d", interval="15m"), symbols)
+    return {s: quote_from_row(s, row) for s, row in rows.items()}
+
+
 def _yahoo_quotes(symbols: list[str]) -> dict[str, StockQuote]:
     """Batched Yahoo quotes, remembered for a few seconds."""
-    from ..core.data_providers import download_close
 
     now = time.time()
     missing = [s for s in symbols
                if s not in _yahoo_cache or now - _yahoo_cache[s][0] > _YAHOO_TTL_S]
     if missing:
         try:
-            got = quotes_from_bars(
-                download_close(missing, period="5d", interval="15m"), missing)
+            got = _fetch_yahoo(missing)
         except Exception:  # noqa: BLE001 - network is best effort
             got = {}
         for s in missing:
@@ -206,5 +236,5 @@ def stock_quotes(symbols: Iterable[str]) -> dict[str, StockQuote]:
 
 __all__ = [
     "LiveMarket", "live_market", "overlay_ibkr", "StockQuote", "stock_quotes",
-    "quotes_from_bars",
+    "quote_from_row", "quotes_from_bars",
 ]
