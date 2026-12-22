@@ -10,25 +10,26 @@ from __future__ import annotations
 import numpy as np
 
 from algohns.modules import rate_world as rw
-from algohns.modules.rfq_sim import Blotter, generate_quotes
+from algohns.modules import sovereign_bonds as sb
+from algohns.modules.rfq_sim import Blotter, generate_quotes, local_face_mm
 
 
 # --------------------------------------------------------------- bond maths
 def test_price_from_yield_par_when_yield_equals_coupon():
     # A bond priced at its own coupon rate trades at par.
-    p = rw.price_from_yield(coupon_rate=0.04, ttm_years=10, ytm=0.04, freq=1)
+    p = sb.price_from_yield(coupon_rate=0.04, ttm_years=10, ytm=0.04, freq=1)
     assert abs(p - 100.0) < 1e-6
 
 
 def test_price_falls_as_yield_rises():
-    lo = rw.price_from_yield(0.03, 10, 0.03, 1)
-    hi = rw.price_from_yield(0.03, 10, 0.05, 1)
+    lo = sb.price_from_yield(0.03, 10, 0.03, 1)
+    hi = sb.price_from_yield(0.03, 10, 0.05, 1)
     assert hi < lo                       # yields up → price down
-    assert rw.price_dv01(0.03, 10, 0.03, 1) > 0   # DV01 positive
+    assert sb.price_dv01(0.03, 10, 0.03, 1) > 0   # DV01 positive
 
 
 def test_price_handles_negative_yield():
-    p = rw.price_from_yield(0.0, 10, -0.005, 1)
+    p = sb.price_from_yield(0.0, 10, -0.005, 1)
     assert p > 100.0                     # zero-coupon bond above par at -0.5%
 
 
@@ -79,7 +80,7 @@ def test_snapshot_rows_carry_full_curve_and_slope():
     for _ in range(20):
         w.tick()
     row = {r["code"]: r for r in w.snapshot()["rows"]}["IT"]
-    assert set(row["curve"]) == set(rw.TENORS)
+    assert set(row["curve"]) == set(sb.TENORS)
     # slope_2s10s = (10y - 2y) in bp, matches the curve points.
     expected = (row["curve"][10]["yield"] - row["curve"][2]["yield"]) * 100
     assert abs(row["slope_2s10s_bp"] - expected) < 1e-6
@@ -93,7 +94,9 @@ def test_instrument_and_marks_cover_every_point():
     assert inst["code"] == "IT_30y" and inst["tenor"] == 30
     assert inst["price"] > 0 and len(inst["history"]) > 0
     marks = w.marks()
-    assert len(marks) == len(rw.UNIVERSE) * len(rw.TENORS)
+    # One instrument per real benchmark bond: Brazil and Turkey have no 30y.
+    assert len(marks) == sum(len(s.bonds()) for s in rw.UNIVERSE)
+    assert "BR_30y" not in marks and "TR_30y" not in marks
     assert "IT_30y" in marks and "DE_2y" in marks
 
 
@@ -106,6 +109,31 @@ def test_dv01_is_on_a_sane_money_scale():
     money_dv01 = it10["dv01"] * 1e4            # EUR per bp per 1mm face
     assert 400 < money_dv01 < 2500
     assert w.instrument("IT", 30)["dv01"] > w.instrument("IT", 2)["dv01"]
+
+
+def test_desk_opens_on_the_real_closing_prices():
+    # Before any tick, on the registry date, every instrument is worth its real
+    # archived close: the desk trades actual bonds, not generic benchmarks.
+    w = rw.RateWorld(seed=0, on=sb.registry_date())
+    for spec in rw.UNIVERSE:
+        for tenor, bond in spec.bonds().items():
+            inst = w.instrument(spec.code, tenor)
+            assert inst["isin"] == bond.isin and inst["coupon"] == bond.coupon
+            assert abs(inst["price"] - bond.price) < 0.11, bond.name
+
+
+def test_time_passing_shortens_the_bonds():
+    from datetime import timedelta
+    w = rw.RateWorld(seed=0, on=sb.registry_date())
+    before = w.states["DE"].years[10]
+    w.roll_date(sb.registry_date() + timedelta(days=30))
+    assert 0.07 < before - w.states["DE"].years[10] < 0.10
+
+
+def test_size_is_in_euro_and_converts_to_local_face():
+    assert local_face_mm(2.0, "EUR") == 2.0
+    assert local_face_mm(2.0, "JPY", {"JPY": 170.0}) == 340.0
+    assert local_face_mm(1.0, "TRY") > 10           # archived rate as fallback
 
 
 # --------------------------------------------------------------- RFQ panel

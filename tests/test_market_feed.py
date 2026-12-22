@@ -2,7 +2,7 @@
 
 No network: the pure functions in :mod:`algohns.modules.market_feed` take
 plain dicts of prices, so a few hand-made prices exercise the whole mapping
-(US yields, Bund ETFs, risk-driven spreads, EM currencies) and the way the
+(US yields, local bond ETFs, risk-driven spreads, currencies) and the way the
 world snaps onto real levels.
 """
 from __future__ import annotations
@@ -21,9 +21,10 @@ def _ref_prices() -> dict[str, float]:
     """Prices at the seed date (values only need to be self-consistent)."""
     ref = {"^IRX": 4.215, "^FVX": 4.919, "^TNX": 5.076, "^TYX": 5.425,
            "^STOXX50E": 6200.0, "^VIX": 18.0}
-    for tk, _ in mf.BUND_ETF.values():
-        ref[tk] = 100.0
-    for tk, _ in mf.SINGLE_ETF.values():
+    for ladder in mf.ETF_LADDER.values():
+        for tk, _ in ladder.values():
+            ref[tk] = 100.0
+    for tk, *_ in mf.SINGLE_ETF.values():
         ref[tk] = 100.0
     for tk, *_ in mf.EM_FX.values():
         ref[tk] = 10.0
@@ -31,12 +32,13 @@ def _ref_prices() -> dict[str, float]:
 
 
 # --------------------------------------------------------------- seed data
-def test_seed_csv_matches_world_universe():
-    # The world's base curves and the documented seed file must not drift apart.
+def test_every_desk_country_has_a_seed_curve_and_a_live_mapping():
+    mapped = ({"US"} | set(mf.ETF_LADDER) | set(mf.SINGLE_ETF)
+              | set(mf.EURO_SPREAD_BETA) | set(mf.EM_FX))
+    codes = {spec.code for spec in rw.UNIVERSE}
+    assert codes == set(SEED.curves) == mapped
     for spec in rw.UNIVERSE:
         assert SEED.curves[spec.code] == pytest.approx(spec.base_curve()), spec.code
-        assert set(SEED.refs[spec.code]) == set(rw.TENORS)
-    assert SEED.as_of.isoformat() == "2026-12-02"
 
 
 # --------------------------------------------------------------- pure maths
@@ -60,13 +62,19 @@ def test_etf_move_maps_to_yield_with_sign_and_carry():
 def test_unchanged_prices_reproduce_seed_and_us_is_live():
     ref = _ref_prices()
     levels, src = mf.compute_levels(dict(ref), ref, SEED, years=0.0)
-    assert src["US"] == "LIVE" and src["DE"] == "ETF"
-    assert src["IT"] == "ETF+RISK" and src["BR"] == "FX" and src["GB"] == "ETF"
-    # US 5/10/30 are read straight off the indices; the 2y keeps the official seed.
-    assert levels["US"][10] == pytest.approx(5.076)
-    assert levels["US"][2] == pytest.approx(SEED.curves["US"][2])
-    for code in ("DE", "IT", "FR", "GB", "JP", "BR", "PL"):
-        assert levels[code] == pytest.approx(SEED.curves[code]), code
+    assert src["US"] == "LIVE" and src["FR"] == "ETF+RISK" and src["MX"] == "FX"
+    assert {src[c] for c in ("DE", "IT", "GB", "CA", "CH", "BR", "ZA")} == {"ETF"}
+    for code, curve in SEED.curves.items():
+        assert levels[code] == pytest.approx(curve), code
+
+
+def test_us_curve_moves_by_the_change_of_the_index_not_its_level():
+    # The CBOE index and the benchmark bond are different instruments: only the
+    # move is taken, or every reading would add the gap between the two.
+    ref = _ref_prices()
+    levels, _ = mf.compute_levels(dict(ref, **{"^TNX": 5.176}), ref, SEED, years=0.0)
+    assert levels["US"][10] - SEED.curves["US"][10] == pytest.approx(0.10)
+    assert levels["US"][5] == pytest.approx(SEED.curves["US"][5])
 
 
 def test_bund_rally_and_risk_off_move_the_right_way():
@@ -77,42 +85,71 @@ def test_bund_rally_and_risk_off_move_the_right_way():
     px["^VIX"] = 24.0                # vol +6 pts
     levels, _ = mf.compute_levels(px, ref, SEED, years=0.0)
     de_move = levels["DE"][10] - SEED.curves["DE"][10]
-    it_move = levels["IT"][10] - SEED.curves["IT"][10]
+    es_move = levels["ES"][10] - SEED.curves["ES"][10]
     assert de_move < -0.10                       # Bund yield down >10bp
-    assert it_move > de_move                     # BTP-Bund spread widens
+    assert es_move > de_move                     # Bono-Bund spread widens
     nl_spread = (levels["NL"][10] - levels["DE"][10]) - (
         SEED.curves["NL"][10] - SEED.curves["DE"][10])
-    it_spread = it_move - de_move
-    assert 0 < nl_spread < it_spread             # core widens far less
+    assert 0 < nl_spread < es_move - de_move     # core widens far less
 
 
-def test_em_currency_selloff_lifts_local_yields():
+def test_italy_follows_its_own_etfs_and_extends_them_to_30y():
     ref = _ref_prices()
-    px = dict(ref)
-    px["BRL=X"] = 10.2                           # USD/BRL +2%: real weaker
+    px = dict(ref, **{"BTP10.MI": 99.0, "EXHE.DE": 101.0})
     levels, src = mf.compute_levels(px, ref, SEED, years=0.0)
-    assert src["BR"] == "FX"
-    assert levels["BR"][10] - SEED.curves["BR"][10] == pytest.approx(
-        0.02 * 100 * 12.0 / 100.0 * mf.EM_TENOR_W[10])
+    move = {t: levels["IT"][t] - SEED.curves["IT"][t] for t in (2, 5, 10, 30)}
+    assert src["IT"] == "ETF"
+    assert move[2] == pytest.approx(0.0) and move[10] > 0.10
+    assert move[2] < move[5] < move[10]          # interpolated in between
+    # 30y = Bund 30y move (down) + the BTP-Bund widening seen at 10y (up).
+    de30 = levels["DE"][30] - SEED.curves["DE"][30]
+    assert move[30] == pytest.approx(de30 + move[10])
+
+
+def test_currency_surprise_lifts_mexican_yields_but_carry_does_not():
+    ref = _ref_prices()
+    levels, _ = mf.compute_levels(dict(ref, **{"MXN=X": 10.2}), ref, SEED, years=0.0)
+    assert levels["MX"][10] - SEED.curves["MX"][10] == pytest.approx(
+        2.0 * mf.EM_FX["MX"][1] / 100.0 * mf.EM_TENOR_W[10])
+    # Over a year the lira is expected to lose the yield gap: no rate signal.
+    gap = SEED.curves["TR"][2] - SEED.curves["US"][2]
+    px = dict(ref, **{"TRY=X": 10.0 * (1 + gap / 100.0)})
+    levels, _ = mf.compute_levels(px, ref, SEED, years=1.0)
+    assert levels["TR"][10] == pytest.approx(SEED.curves["TR"][10], abs=1e-6)
+
+
+def test_late_daily_bars_are_completed_from_intraday():
+    # Yahoo posts European ETF daily bars days late: the last session must come
+    # from the intraday bars, without touching the days already there.
+    import pandas as pd
+    daily = pd.DataFrame({"EXHD.DE": [100.0, 101.0]},
+                         index=pd.to_datetime(["2026-12-16", "2026-12-17"]))
+    intra = pd.DataFrame(
+        {"EXHD.DE": [999.0, 102.0, 103.0]},
+        index=pd.to_datetime(["2026-12-17 15:00", "2026-12-18 10:00",
+                              "2026-12-18 16:00"], utc=True))
+    out = mf._fill_missing_days(daily, intra)["EXHD.DE"]
+    assert out.tolist() == [100.0, 101.0, 103.0]
 
 
 def test_missing_prices_fall_back_to_seed_without_crashing():
     levels, src = mf.compute_levels({}, {}, SEED, years=0.0)
     assert set(levels) == set(SEED.curves)
-    assert src["US"] == "SEED" and src["DE"] == "SEED" and src["GB"] == "SEED"
+    assert set(src.values()) == {"SEED"}
     assert levels["IT"] == pytest.approx(SEED.curves["IT"])
 
 
 def test_build_snapshot_separates_now_and_previous_close():
     ref = _ref_prices()
     prev = dict(ref)
-    last = dict(ref, **{"^TNX": 5.176, "^VIX": 19.0})
+    last = dict(ref, **{"^TNX": 5.176, "^VIX": 19.0, "EURUSD=X": 1.07})
     snap = mf.build_snapshot(version=3, last=last, prev=prev, ref=ref,
                              seed=SEED, today=SEED.as_of + timedelta(days=1),
                              data_time=1.0)
     assert snap.version == 3
     assert (snap.now["US"][10] - snap.prev_close["US"][10]) * 100 == pytest.approx(10.0)
     assert snap.quotes["^VIX"] == 19.0
+    assert snap.fx == {"EUR": 1.0, "USD": 1.07}
 
 
 # --------------------------------------------------------------- world anchoring
@@ -122,6 +159,13 @@ class _FakeFeed:
 
     def latest(self):
         return self.snap
+
+
+def test_source_label_before_any_data_is_the_archive_not_simulation():
+    w = rw.RateWorld(seed=5)
+    assert w.instrument("IT", 10)["src"] == "SIM"
+    w.set_live(True)
+    assert w.instrument("IT", 10)["src"] == "SEED"
 
 
 def test_world_snaps_to_real_levels_and_rebases_session_change():

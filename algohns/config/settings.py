@@ -28,6 +28,11 @@ CACHE_DIR = DATA_DIR / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
+#: Login code used when ALGO_APP_PASSCODE is not set. It is in a public repo, so
+#: it protects nothing: set your own on any real deployment.
+DEFAULT_PASSCODE = "0407"
+
+
 def _env_bool(key: str, default: bool = False) -> bool:
     raw = os.getenv(key)
     if raw is None:
@@ -54,10 +59,20 @@ class Settings:
             "ALPACA_BASE_URL", "https://paper-api.alpaca.markets"
         )
     )
-    alpaca_data_url: str = field(
-        default_factory=lambda: os.getenv(
-            "ALPACA_DATA_BASE_URL", "https://data.alpaca.markets"
-        )
+
+    # --- Interactive Brokers market data (read-only, optional) ---------------
+    # Address of an IB Gateway / TWS the user runs. Empty = Yahoo Finance only.
+    ibkr_host: str = field(default_factory=lambda: os.getenv("IBKR_HOST", "").strip())
+    ibkr_port: int = field(
+        default_factory=lambda: int(os.getenv("IBKR_PORT", "4002") or 4002)
+    )
+    ibkr_client_id: int = field(
+        default_factory=lambda: int(os.getenv("IBKR_CLIENT_ID", "77") or 77)
+    )
+
+    # --- Access gate ----------------------------------------------------------
+    app_passcode: str = field(
+        default_factory=lambda: os.getenv("ALGO_APP_PASSCODE", "").strip()
     )
 
     # --- Async worker (Module 2) --------------------------------------------
@@ -126,6 +141,24 @@ class Settings:
 
     # ------------------------------------------------------------------ helpers
     @property
+    def uses_default_passcode(self) -> bool:
+        """True when the login code is the one printed in the public repo."""
+        return self.app_passcode in ("", DEFAULT_PASSCODE)
+
+    @property
+    def ibkr_configured(self) -> bool:
+        """IBKR quotes are personal data licensed to the account holder, so they
+        stay off while anyone could log in with the public default code."""
+        return bool(self.ibkr_host) and not self.uses_default_passcode
+
+    @property
+    def ibkr_blocked_reason(self) -> str:
+        """Why a configured gateway is not used ("" when nothing blocks it)."""
+        if self.ibkr_host and self.uses_default_passcode:
+            return "set your own ALGO_APP_PASSCODE first"
+        return ""
+
+    @property
     def alpaca_configured(self) -> bool:
         return bool(self.alpaca_api_key and self.alpaca_secret_key)
 
@@ -170,6 +203,10 @@ class Settings:
             "ALPACA_PM_SECRET_KEY": mask(self.alpaca_pm_secret_key),
             "ALPACA_PAPER": str(self.alpaca_paper),
             "ALPACA_BASE_URL": self.alpaca_base_url,
+            "IBKR_HOST": self.ibkr_host or "—",
+            "IBKR_PORT": str(self.ibkr_port),
+            "ALGO_APP_PASSCODE": ("default (public!)" if self.uses_default_passcode
+                                  else "•••"),
             "REDIS_URL": self.redis_url,
             "ALGO_AUTO_REBALANCE": str(self.auto_rebalance),
             "ALGO_STRATEGY": self.strategy_preset,

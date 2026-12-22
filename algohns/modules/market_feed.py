@@ -1,28 +1,30 @@
-"""Real-market feed for the Trading Simulation (Yahoo Finance).
+"""Real-market feed for the whole platform (Yahoo Finance).
 
-The simulator's curves start from **real sovereign yields** (bond quotes at the
-seed date, ``algohns/data/sovereign_seed_curves.csv``). This module keeps them
-real afterwards: a background thread polls Yahoo Finance about once a minute and
-turns what Yahoo actually publishes into a live level for every curve point.
+The archived closes of the bond registry (:mod:`algohns.modules.sovereign_bonds`,
+real ISINs) are the starting levels. This module keeps them real afterwards: a
+background thread polls Yahoo Finance about once a minute and turns what Yahoo
+actually publishes into a live level for every curve point.
 
 Yahoo has no non-US government bond yields, so each market uses the best real
 signal it does have, and every point is labelled with where it came from:
 
-* ``LIVE``  US Treasuries: CBOE yield indices ^FVX / ^TNX / ^TYX read
-  directly; the 2y is the official seed 2y moved by a Nelson-Siegel fit
-  through ^IRX / ^FVX / ^TNX / ^TYX (Yahoo has no clean 2y yield).
-* ``ETF``   Germany per tenor from the iShares eb.rexx Bund ETFs on Xetra
-  (EXHB 1.5-2.5y, EXHC 2.5-5.5y, EXHD 5.5-10.5y, EXHE 10.5y+), the UK from IGLT
-  (gilts) and Japan from 2561.T (JGBs). A price move is turned into a yield
-  move with the ETF's duration: ``dy = -(ln(P/P0) - carry) / D``.
-* ``ETF+RISK``  Netherlands, France and the periphery: the real Bund move plus
-  a spread move driven by real risk appetite (Euro Stoxx 50 and VIX).
-* ``FX``    EM local curves: the real move of the currency vs USD (a weaker
-  currency means higher local yields) plus a share of the US or Bund move.
+* ``LIVE``  US Treasuries: the real change of the CBOE yield indices
+  ^FVX / ^TNX / ^TYX; the 2y moves with a Nelson-Siegel fit through them and
+  ^IRX (Yahoo has no clean 2y yield).
+* ``ETF``   government-bond ETFs of that same country, by maturity bucket where
+  they exist: Germany, Italy, UK, Canada, Switzerland; one broad ETF for Japan,
+  Australia, Brazil, South Africa and Poland. A price move becomes a yield move
+  through the ETF's duration: ``dy = -(ln(P/P0) - carry) / D``.
+* ``ETF+RISK``  Netherlands, France, Spain, Portugal, Greece: the real Bund
+  move plus a spread move driven by real risk appetite (Euro Stoxx 50, VIX).
+* ``FX``    Mexico and Turkey, which have no local bond ETF on Yahoo: a share of
+  the US move plus the part of the currency move not explained by carry. This
+  is the weakest mapping and the label says so.
 
-Levels are therefore ``seed level + real move since the seed date``. Yahoo data
-is delayed (about 15 minutes for indices and Xetra) and the ETF / FX mapping is
-an approximation, so this is a realistic anchor, not a dealer screen.
+Levels are therefore ``archived close + real move since``. Yahoo data is
+delayed (about 15 minutes) and the ETF / FX mapping is an approximation, so
+this is a realistic anchor, not a dealer screen. With an Interactive Brokers
+gateway configured, :mod:`algohns.modules.quotes` puts real bond quotes on top.
 
 Layers, as elsewhere in the platform:
 
@@ -30,22 +32,20 @@ Layers, as elsewhere in the platform:
   :func:`build_snapshot` work on plain dicts of prices, so they are unit-tested
   offline without the network.
 * **Live**: :class:`YahooRatesFeed` does the downloads on a daemon thread and
-  publishes immutable :class:`FeedSnapshot` objects the world picks up.
+  publishes immutable :class:`FeedSnapshot` objects the pages pick up.
 """
 from __future__ import annotations
 
-import csv
 import math
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
 import numpy as np
 
-TENORS: tuple[int, ...] = (2, 5, 10, 30)
-SEED_PATH = Path(__file__).resolve().parents[1] / "data" / "sovereign_seed_curves.csv"
+from . import sovereign_bonds as sb
+from .sovereign_bonds import TENORS
 
 # ---------------------------------------------------------------------------
 # What to download and how to read it
@@ -53,40 +53,55 @@ SEED_PATH = Path(__file__).resolve().parents[1] / "data" / "sovereign_seed_curve
 #: US CBOE yield indices (quoted in percent), keyed by maturity in years.
 US_YIELDS: dict[str, float] = {"^IRX": 0.25, "^FVX": 5.0, "^TNX": 10.0, "^TYX": 30.0}
 
-#: Bund ETF per tenor: (ticker, approx. modified duration in years).
-BUND_ETF: dict[int, tuple[str, float]] = {
-    2: ("EXHB.DE", 1.9), 5: ("EXHC.DE", 3.9),
-    10: ("EXHD.DE", 7.4), 30: ("EXHE.DE", 15.0),
+#: Government-bond ETFs by curve point: tenor -> (ticker, approximate modified
+#: duration in years). Points without their own ETF are interpolated between the
+#: ones that have it.
+ETF_LADDER: dict[str, dict[int, tuple[str, float]]] = {
+    "DE": {2: ("EXHB.DE", 1.9), 5: ("EXHC.DE", 3.9),
+           10: ("EXHD.DE", 7.4), 30: ("EXHE.DE", 15.0)},
+    "IT": {2: ("BTP13.MI", 1.9), 10: ("BTP10.MI", 7.7)},
+    "GB": {2: ("IGLS.L", 2.2), 10: ("IGLT.L", 8.5), 30: ("GLTL.L", 14.5)},
+    "CA": {2: ("ZFS.TO", 2.6), 10: ("ZFM.TO", 6.4), 30: ("ZFL.TO", 16.5)},
+    "CH": {2: ("CSBGC3.SW", 1.7), 5: ("CSBGC7.SW", 4.8), 10: ("CSBGC0.SW", 9.0)},
 }
 
-#: Markets read from a single broad government-bond ETF (ticker, duration).
-SINGLE_ETF: dict[str, tuple[str, float]] = {"GB": ("IGLT.L", 10.0),
-                                            "JP": ("2561.T", 9.0)}
-#: How a single broad ETF's move spreads along the curve (the ETF ~ the 10y).
-SINGLE_ETF_W: dict[int, float] = {2: 0.55, 5: 0.80, 10: 1.00, 30: 1.10}
+#: Markets read from one broad government-bond ETF (ticker, duration, how the
+#: move spreads along the curve).
+SINGLE_ETF: dict[str, tuple[str, float, dict[int, float]]] = {
+    "JP": ("2561.T", 9.0, {2: 0.55, 5: 0.80, 10: 1.00, 30: 1.10}),
+    "AU": ("VGB.AX", 5.2, {2: 0.90, 5: 1.00, 10: 0.95, 30: 0.85}),
+    "BR": ("IRFM11.SA", 2.6, {2: 1.00, 5: 1.00, 10: 0.95}),
+    "ZA": ("STXGVI.JO", 6.5, {2: 0.85, 5: 1.00, 10: 1.00, 30: 0.90}),
+    "PL": ("ETFBTBSP.WA", 4.3, {2: 0.95, 5: 1.00, 10: 0.90, 30: 0.80}),
+}
 
 #: Euro spread loading on the real risk factor (bp of spread per bp of risk).
 EURO_SPREAD_BETA: dict[str, float] = {
-    "NL": 0.10, "FR": 0.60, "IT": 1.00, "ES": 0.70, "PT": 0.70, "GR": 1.10,
+    "NL": 0.10, "FR": 0.60, "ES": 0.70, "PT": 0.70, "GR": 1.10,
 }
 EURO_SPREAD_TENOR_W: dict[int, float] = {2: 0.60, 5: 0.85, 10: 1.00, 30: 1.10}
 RISK_EQUITY, RISK_VOL = "^STOXX50E", "^VIX"
 
-#: EM: (USD/LCY ticker, bp per +1% move of USD/LCY, beta to the reference
-#: market's 10y move, reference market "US" or "DE").
-EM_FX: dict[str, tuple[str, float, float, str]] = {
-    "BR": ("BRL=X", 12.0, 0.6, "US"),
-    "MX": ("MXN=X", 10.0, 0.7, "US"),
-    "ZA": ("ZAR=X", 12.0, 0.6, "US"),
-    "TR": ("TRY=X", 6.0, 0.3, "US"),
-    "PL": ("PLN=X", 6.0, 0.6, "DE"),
+#: Markets with no local bond ETF on Yahoo: (USD/LCY ticker, bp per +1% of
+#: *unexpected* USD/LCY move, share of the US 10y move). Kept small on purpose:
+#: checked against real closes, local yields often do not follow the currency.
+EM_FX: dict[str, tuple[str, float, float]] = {
+    "MX": ("MXN=X", 4.0, 0.6),
+    "TR": ("TRY=X", 3.0, 0.2),
 }
 EM_TENOR_W: dict[int, float] = {2: 1.00, 5: 1.00, 10: 0.95, 30: 0.90}
 
-#: Extra real quotes shown on the desk (not used for levels).
+#: Exchange rates (units per 1 EUR), to size trades in local currency.
+FX_TICKERS: dict[str, str] = {
+    f"EUR{c}=X": c for c in ("USD", "GBP", "JPY", "CHF", "CAD", "AUD",
+                             "BRL", "MXN", "ZAR", "TRY", "PLN")
+}
+
+#: Extra real quotes shown on the pages (not used for levels).
 DISPLAY: dict[str, str] = {
-    "^VIX": "VIX", "^STOXX50E": "Euro Stoxx 50", "EURUSD=X": "EUR/USD",
-    "BZ=F": "Brent", "ZN=F": "UST 10y fut",
+    "^GSPC": "S&P 500", "^STOXX50E": "Euro Stoxx 50", "FTSEMIB.MI": "FTSE MIB",
+    "^VIX": "VIX", "^TNX": "UST 10y", "EURUSD=X": "EUR/USD", "BZ=F": "Brent",
+    "GC=F": "Oro",
 }
 
 NEWS_QUERIES: tuple[str, ...] = ("bond yields", "central bank rates")
@@ -95,43 +110,32 @@ NEWS_QUERIES: tuple[str, ...] = ("bond yields", "central bank rates")
 def all_tickers() -> list[str]:
     """Every Yahoo symbol the feed downloads, deduplicated, stable order."""
     out: list[str] = list(US_YIELDS)
-    out += [t for t, _ in BUND_ETF.values()]
-    out += [t for t, _ in SINGLE_ETF.values()]
+    for ladder in ETF_LADDER.values():
+        out += [t for t, _ in ladder.values()]
+    out += [v[0] for v in SINGLE_ETF.values()]
     out += [RISK_EQUITY, RISK_VOL]
     out += [v[0] for v in EM_FX.values()]
+    out += list(FX_TICKERS)
     out += list(DISPLAY)
-    seen: set[str] = set()
-    return [t for t in out if not (t in seen or seen.add(t))]
+    return list(dict.fromkeys(out))
 
 
 # ---------------------------------------------------------------------------
-# Seed curves (real levels at the seed date)
+# Seed curves (real levels at the registry date)
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class SeedCurves:
-    """Real yield curves at the seed date, plus the provenance of each point."""
+    """Real yield curves at the registry date, plus the bond behind each point."""
 
     curves: dict[str, dict[int, float]]          # code -> tenor -> yield %
-    refs: dict[str, dict[int, str]]              # code -> tenor -> "ISIN ... (source)"
     as_of: date                                  # reference date for "move since"
 
 
-def load_seed_curves(path: Path | str | None = None) -> SeedCurves:
-    """Read the seed CSV. ``as_of`` is the bond-quote date most points share."""
-    path = Path(path) if path else SEED_PATH
-    curves: dict[str, dict[int, float]] = {}
-    refs: dict[str, dict[int, str]] = {}
-    dates: dict[str, int] = {}
-    with open(path, newline="", encoding="utf-8") as fh:
-        for row in csv.DictReader(fh):
-            code, tenor = row["country"].strip(), int(row["tenor"])
-            curves.setdefault(code, {})[tenor] = float(row["yield_pct"])
-            refs.setdefault(code, {})[tenor] = (
-                f"{row['ref']} · {row['source']} · {row['as_of']}")
-            dates[row["as_of"]] = dates.get(row["as_of"], 0) + 1
-    as_of = (date.fromisoformat(max(dates, key=dates.get)) if dates
-             else datetime.now(timezone.utc).date())
-    return SeedCurves(curves=curves, refs=refs, as_of=as_of)
+def load_seed_curves() -> SeedCurves:
+    """The benchmark yields of every country in the bond registry."""
+    codes = list(dict.fromkeys(b.country for b in sb.registry()))
+    return SeedCurves(curves={c: sb.benchmark_curve(c) for c in codes},
+                      as_of=sb.registry_date())
 
 
 # ---------------------------------------------------------------------------
@@ -196,110 +200,105 @@ def risk_move_bp(px: dict[str, float], ref: dict[str, float]) -> float:
     return float(np.clip(move, -60.0, 60.0))
 
 
+def _spread_along(points: dict[int, float], tenors) -> dict[int, float]:
+    """Fill missing curve points by interpolating (flat outside the range)."""
+    xs = sorted(points)
+    return {t: float(np.interp(t, xs, [points[x] for x in xs])) for t in tenors}
+
+
 def compute_levels(
     px: dict[str, float], ref: dict[str, float], seed: SeedCurves, years: float,
 ) -> tuple[dict[str, dict[int, float]], dict[str, str]]:
     """Real-market level of every curve point at the prices ``px``.
 
-    ``ref`` are the prices at the seed date and ``years`` the time elapsed since
-    it (for the ETF carry correction). Returns ``(levels, source_labels)``.
-    Anything a missing price would need falls back to the seed level, labelled
-    ``SEED``, so a partial download never breaks the world.
+    ``ref`` are the prices at the registry date and ``years`` the time elapsed
+    since it (for the ETF carry correction). Returns ``(levels, source_labels)``.
+    Anything a missing price would need falls back to the archived level,
+    labelled ``SEED``, so a partial download never breaks a page.
     """
     curves = seed.curves
     levels: dict[str, dict[int, float]] = {}
     src: dict[str, str] = {}
 
-    # ---- US: real yields straight from the CBOE indices ----
-    # 5y / 10y / 30y are read directly. Yahoo has no clean 2y yield (^IRX is a
-    # 3-month bill), so the 2y is the seed's official 2y moved by the change in
-    # a Nelson-Siegel 2y fitted through the indices since the seed date.
-    us_pts = {m: px.get(t) for t, m in US_YIELDS.items()}
-    us_ref = {m: ref.get(t) for t, m in US_YIELDS.items()}
-    us_seed = curves.get("US", {})
-    if all(us_pts.get(m) for m in (5.0, 10.0, 30.0)):
-        ns_now, ns_ref = ns_2y(us_pts), ns_2y(us_ref)
-        y2 = us_seed.get(2, float("nan"))
+    def shift(code: str, dy: dict[int, float], label: str) -> None:
+        levels[code] = {t: y + dy.get(t, 0.0) for t, y in curves[code].items()}
+        src[code] = label
+
+    # ---- US: real change of the CBOE yield indices ----
+    us_dy: dict[int, float] = {}
+    for tk, m in US_YIELDS.items():
+        if m >= 5 and px.get(tk) and ref.get(tk):
+            us_dy[int(m)] = px[tk] - ref[tk]
+    if us_dy and "US" in curves:
+        ns_now = ns_2y({m: px.get(t) for t, m in US_YIELDS.items()})
+        ns_ref = ns_2y({m: ref.get(t) for t, m in US_YIELDS.items()})
         if ns_now is not None and ns_ref is not None:
-            y2 += ns_now - ns_ref
-        levels["US"] = {2: y2, 5: us_pts[5.0], 10: us_pts[10.0],
-                        30: us_pts[30.0]}
-        src["US"] = "LIVE"
-    elif us_seed:
-        levels["US"] = dict(us_seed)
-        src["US"] = "SEED"
-    # US 10y move since the seed date (reference for EM betas).
-    us10_move = 0.0
-    if px.get("^TNX") and ref.get("^TNX"):
-        us10_move = px["^TNX"] - ref["^TNX"]
+            us_dy[2] = ns_now - ns_ref
+        us_dy = _spread_along(us_dy, TENORS)
+        shift("US", us_dy, "LIVE")
+    us10_move = us_dy.get(10, 0.0)
 
-    # ---- Germany: per-tenor Bund ETF moves ----
-    de_seed = curves.get("DE", {})
-    de_dy: dict[int, float] = {}
-    for t, (tk, dur) in BUND_ETF.items():
-        dy = etf_dy_pct(px.get(tk), ref.get(tk), dur, de_seed.get(t, 3.0), years)
-        if dy is not None:
-            de_dy[t] = dy
+    # ---- countries with their own government-bond ETFs ----
+    def ladder_move(code: str) -> dict[int, float]:
+        got: dict[int, float] = {}
+        for t, (tk, dur) in ETF_LADDER[code].items():
+            carry = curves[code].get(t, 3.0)
+            dy = etf_dy_pct(px.get(tk), ref.get(tk), dur, carry, years)
+            if dy is not None:
+                got[t] = dy
+        return got
+
+    de_got = ladder_move("DE") if "DE" in curves else {}
+    de_dy = _spread_along(de_got, TENORS) if de_got else {}
     if de_dy:
-        # A missing bucket borrows its nearest neighbour's move.
-        for t in TENORS:
-            if t not in de_dy:
-                near = min(de_dy, key=lambda k: abs(k - t))
-                de_dy[t] = de_dy[near]
-        levels["DE"] = {t: de_seed[t] + de_dy[t] for t in TENORS if t in de_seed}
-        src["DE"] = "ETF"
-    elif de_seed:
-        de_dy = {t: 0.0 for t in TENORS}
-        levels["DE"] = dict(de_seed)
-        src["DE"] = "SEED"
+        shift("DE", de_dy, "ETF")
+    for code in ETF_LADDER:
+        if code == "DE" or code not in curves:
+            continue
+        got = ladder_move(code)
+        if not got:
+            continue
+        dy = _spread_along(got, TENORS)
+        longest = max(got)
+        if code == "IT" and de_dy and longest < 30:
+            # Beyond the BTP ETFs: the real Bund move at that maturity plus the
+            # BTP-Bund spread move measured at the longest covered point.
+            dy[30] = de_dy[30] + (got[longest] - de_dy[longest])
+        shift(code, dy, "ETF")
 
-    # ---- Euro core / periphery: Bund move + risk-driven spread move ----
+    for code, (tk, dur, w) in SINGLE_ETF.items():
+        if code not in curves:
+            continue
+        carry = curves[code].get(5, 3.0)
+        dy = etf_dy_pct(px.get(tk), ref.get(tk), dur, carry, years)
+        if dy is not None:
+            shift(code, {t: dy * k for t, k in w.items()}, "ETF")
+
+    # ---- rest of the euro area: Bund move + risk-driven spread move ----
     risk_bp = risk_move_bp(px, ref)
     have_risk = bool(px.get(RISK_EQUITY) or px.get(RISK_VOL))
     for code, beta in EURO_SPREAD_BETA.items():
-        cs = curves.get(code)
-        if not cs:
+        if code not in curves or not de_dy:
             continue
-        levels[code] = {
-            t: cs[t] + de_dy.get(t, 0.0)
-            + beta * risk_bp * EURO_SPREAD_TENOR_W[t] / 100.0
-            for t in TENORS if t in cs
-        }
-        src[code] = ("ETF+RISK" if src.get("DE") == "ETF" and have_risk
-                     else src.get("DE", "SEED"))
+        shift(code, {t: de_dy[t] + beta * risk_bp * EURO_SPREAD_TENOR_W[t] / 100.0
+                     for t in TENORS}, "ETF+RISK" if have_risk else "ETF")
 
-    # ---- UK / Japan: one broad ETF, spread along the curve ----
-    for code, (tk, dur) in SINGLE_ETF.items():
-        cs = curves.get(code)
-        if not cs:
-            continue
-        dy = etf_dy_pct(px.get(tk), ref.get(tk), dur, cs.get(10, 3.0), years)
-        if dy is None:
-            levels[code], src[code] = dict(cs), "SEED"
-            continue
-        levels[code] = {t: cs[t] + dy * SINGLE_ETF_W[t] for t in TENORS if t in cs}
-        src[code] = "ETF"
-
-    # ---- EM: currency move + share of the US / Bund move ----
-    de10_move = de_dy.get(10, 0.0)
-    for code, (tk, fx_bp, rate_beta, ref_mkt) in EM_FX.items():
-        cs = curves.get(code)
-        if not cs:
-            continue
+    # ---- Mexico, Turkey: US move + currency move beyond carry ----
+    us2 = curves.get("US", {}).get(2, 4.0)
+    for code, (tk, fx_bp, rate_beta) in EM_FX.items():
         fx = _ret_pct(px.get(tk), ref.get(tk))
-        rates = rate_beta * (us10_move if ref_mkt == "US" else de10_move)
-        if fx is None:
-            levels[code] = {t: cs[t] + rates for t in TENORS if t in cs}
-            src[code] = "SEED"
+        if code not in curves or fx is None:
             continue
-        move = fx * fx_bp / 100.0 + rates          # percentage points
-        levels[code] = {t: cs[t] + move * EM_TENOR_W[t] for t in TENORS if t in cs}
-        src[code] = "FX"
+        # A high-yield currency is expected to weaken by the yield gap over
+        # time; only the surprise says anything about local rates.
+        expected = (curves[code][2] - us2) * years
+        move = (fx - expected) * fx_bp / 100.0 + rate_beta * us10_move
+        shift(code, {t: move * k for t, k in EM_TENOR_W.items()}, "FX")
 
-    # ---- anything else: seed as-is ----
-    for code, cs in curves.items():
+    # ---- anything not reached: archived level ----
+    for code in curves:
         if code not in levels:
-            levels[code], src[code] = dict(cs), "SEED"
+            shift(code, {}, "SEED")
     return levels, src
 
 
@@ -310,12 +309,14 @@ def compute_levels(
 class FeedSnapshot:
     """One published state of the real market, immutable once built."""
 
-    version: int
+    version: object                              # changes whenever the data does
     fetched_at: float                            # wall clock of the poll
     data_time: float | None                      # newest market timestamp used
     now: dict[str, dict[int, float]]             # live levels, %
     prev_close: dict[str, dict[int, float]]      # levels at the previous close, %
     source: dict[str, str]                       # per-country provenance label
+    fx: dict[str, float] = field(default_factory=dict)          # units per 1 EUR
+    bond_yields: dict[str, float] = field(default_factory=dict)  # ISIN -> direct quote
     quotes: dict[str, float] = field(default_factory=dict)      # display quotes
     quote_chg_pct: dict[str, float] = field(default_factory=dict)
     news: tuple[dict, ...] = ()
@@ -327,7 +328,7 @@ def build_snapshot(
     data_time: float | None, news: tuple[dict, ...] = (),
     fetched_at: float | None = None,
 ) -> FeedSnapshot:
-    """Combine latest, previous-close and seed-date prices into a snapshot."""
+    """Combine latest, previous-close and registry-date prices into a snapshot."""
     years_now = max(0.0, (today - seed.as_of).days / 365.25)
     years_prev = max(0.0, years_now - 1.0 / 365.25)
     now, src = compute_levels(last, ref, seed, years_now)
@@ -338,6 +339,8 @@ def build_snapshot(
     return FeedSnapshot(
         version=version, fetched_at=fetched_at or time.time(),
         data_time=data_time, now=now, prev_close=prev_lv, source=src,
+        fx={"EUR": 1.0} | {c: float(last[t]) for t, c in FX_TICKERS.items()
+                           if last.get(t)},
         quotes=quotes, quote_chg_pct=chg, news=news,
     )
 
@@ -345,6 +348,30 @@ def build_snapshot(
 # ---------------------------------------------------------------------------
 # Yahoo plumbing (network; kept thin and defensive)
 # ---------------------------------------------------------------------------
+def _fill_missing_days(daily, intraday):
+    """Add sessions the daily bars lack, using the last intraday bar of the day.
+
+    Yahoo publishes the daily bar of European ETFs several sessions late while
+    their intraday bars are already there. Without this the "previous close"
+    would be days old and every session change would be wrong.
+    """
+    import pandas as pd
+
+    if intraday is None or getattr(intraday, "empty", True):
+        return daily
+    idx = intraday.index
+    if getattr(idx, "tz", None) is not None:
+        idx = idx.tz_convert("UTC")
+    by_day = intraday.set_axis(pd.Index([d.date() for d in idx])).groupby(level=0).last()
+    by_day.index = pd.to_datetime(by_day.index)
+    if daily is None or getattr(daily, "empty", True):
+        return by_day
+    base = daily.copy()
+    base.index = pd.to_datetime([d.date() for d in base.index])
+    base = base[~base.index.duplicated(keep="last")]
+    return base.combine_first(by_day).sort_index()
+
+
 def _close_frame(df):
     """The Close columns of a yf.download frame, one column per ticker."""
     if df is None or getattr(df, "empty", True):
@@ -359,7 +386,7 @@ def _close_frame(df):
 
 
 def _daily_refs(daily, seed_day: date, last_day: dict[str, date]):
-    """Close at the seed date and at the previous session, per ticker."""
+    """Close at the registry date and at the previous session, per ticker."""
     ref: dict[str, float] = {}
     prev: dict[str, float] = {}
     last: dict[str, float] = {}
@@ -384,17 +411,16 @@ def _daily_refs(daily, seed_day: date, last_day: dict[str, date]):
 class YahooRatesFeed:
     """Polls Yahoo Finance on a daemon thread and publishes snapshots.
 
-    One instance is shared by every session (the page keeps it in
-    ``st.cache_resource``), so Yahoo sees one batched request a minute however
-    many people are trading. Failures back off exponentially and keep the last
+    One instance is shared by the whole server (:func:`shared_feed`), so Yahoo
+    sees one batched request a minute however many people are connected. Failures back off exponentially and keep the last
     good snapshot.
     """
 
-    def __init__(self, interval_s: float = 60.0, news_every_s: float = 300.0,
-                 seed_path: Path | str | None = None) -> None:
+    def __init__(self, interval_s: float = 60.0,
+                 news_every_s: float = 300.0) -> None:
         self.interval_s = interval_s
         self.news_every_s = news_every_s
-        self.seed = load_seed_curves(seed_path)
+        self.seed = load_seed_curves()
         self.tickers = all_tickers()
         self._snap: FeedSnapshot | None = None
         self._lock = threading.Lock()
@@ -477,9 +503,13 @@ class YahooRatesFeed:
         # Daily closes change slowly: refresh them every 15 minutes, not on
         # every poll (one batched request either way).
         if self._daily is None or time.time() - self._daily_at > 900:
-            self._daily = _close_frame(yf.download(
+            daily = _close_frame(yf.download(
                 self.tickers, start=(seed_day - timedelta(days=10)).isoformat(),
                 interval="1d", auto_adjust=True, progress=False, threads=True))
+            recent = _close_frame(yf.download(
+                self.tickers, period="5d", interval="30m", auto_adjust=True,
+                progress=False, threads=True))
+            self._daily = _fill_missing_days(daily, recent)
             self._daily_at = time.time()
         daily = self._daily
         ref, prev, daily_last = _daily_refs(daily, seed_day, last_day)
@@ -526,9 +556,27 @@ class YahooRatesFeed:
         return tuple(sorted(items.values(), key=lambda d: -d["ts"])[:12])
 
 
+_shared: YahooRatesFeed | None = None
+_shared_lock = threading.Lock()
+
+
+def shared_feed() -> YahooRatesFeed:
+    """The one Yahoo poller of this server process, started on first use.
+
+    Every page and session reads the same object, so Yahoo sees one batched
+    request a minute however many people are connected.
+    """
+    global _shared
+    with _shared_lock:
+        if _shared is None:
+            _shared = YahooRatesFeed()
+        return _shared.start()
+
+
 __all__ = [
-    "TENORS", "SEED_PATH", "US_YIELDS", "BUND_ETF", "SINGLE_ETF", "EM_FX",
-    "EURO_SPREAD_BETA", "DISPLAY", "all_tickers", "SeedCurves",
+    "TENORS", "US_YIELDS", "ETF_LADDER", "SINGLE_ETF", "EM_FX",
+    "EURO_SPREAD_BETA", "FX_TICKERS", "DISPLAY", "all_tickers", "SeedCurves",
     "load_seed_curves", "ns_2y", "etf_dy_pct", "risk_move_bp",
     "compute_levels", "FeedSnapshot", "build_snapshot", "YahooRatesFeed",
+    "shared_feed",
 ]

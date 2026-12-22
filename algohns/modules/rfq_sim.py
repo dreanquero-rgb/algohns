@@ -12,19 +12,25 @@ world gives a live **fair** mid for each bond; this module
    trader's P&L therefore updates on *every transaction* and keeps ticking
    between them as the market moves.
 
+Money: every size is in **millions of EUR-equivalent face**, whatever currency
+the bond pays in (:func:`local_face_mm` gives the face in the bond's currency).
+A one-point move on "2 million" is therefore worth the same EUR 20,000 on a BTP
+and on a JGB, and P&L adds up across countries. The currency itself is taken as
+hedged, as on a rates desk, so exchange-rate moves do not enter the P&L.
+
 Pure and deterministic given an RNG (no Streamlit, no threads), so the whole
 thing is unit-testable. Paper only — there is no venue and no money.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
 # Composite half-spread in price points per 100 face, before the per-dealer
 # jitter, keyed by how liquid the market is. EM names are much wider.
 _BASE_HALF_SPREAD = {
-    "Core EU": 0.04, "Periphery EU": 0.09, "Anglo": 0.05,
+    "Core EU": 0.04, "Periphery EU": 0.09, "Switzerland": 0.08, "Anglo": 0.05,
     "Japan": 0.06, "LatAm EM": 0.45, "EMEA EM": 0.55,
 }
 # Difficulty widens spreads and the axe dispersion: a calmer tape is tighter.
@@ -46,7 +52,7 @@ class DealerQuote:
     responded: bool          # a dealer may decline to quote ("no quote")
     bid: float               # price per 100 face the dealer BUYS at (you hit)
     ask: float               # price per 100 face the dealer SELLS at (you lift)
-    size_mm: float           # size (in millions face) the dealer will do
+    size_mm: float           # size (EUR-equivalent millions) the dealer will do
     latency_ms: int          # flavour: how fast the quote came back
 
 
@@ -75,8 +81,24 @@ class RfqResult:
         return min(live, key=lambda q: q.ask) if live else None
 
 
+#: Units of each currency per 1 EUR, used until live rates arrive (Yahoo closes
+#: of 21 Dec 2026). They only size the face amount shown in local currency.
+FX_PER_EUR: dict[str, float] = {
+    "EUR": 1.0, "USD": 1.068, "GBP": 0.8355, "JPY": 172.7, "CHF": 0.9273,
+    "CAD": 1.540, "AUD": 1.652, "BRL": 6.053, "MXN": 21.48, "ZAR": 18.94,
+    "TRY": 54.87, "PLN": 4.423,
+}
+
+
+def local_face_mm(size_eur_mm: float, currency: str,
+                  fx: dict[str, float] | None = None) -> float:
+    """Face in millions of ``currency`` worth ``size_eur_mm`` millions of EUR."""
+    rate = (fx or {}).get(currency) or FX_PER_EUR[currency]
+    return size_eur_mm * rate
+
+
 #: per-tenor liquidity: the long end quotes wider than the belly.
-_TENOR_LIQUIDITY = {2: 0.9, 5: 1.0, 10: 1.0, 30: 1.35}
+TENOR_LIQUIDITY = {2: 0.9, 5: 1.0, 10: 1.0, 30: 1.35}
 
 
 def generate_quotes(
@@ -142,7 +164,7 @@ class Trade:
     bond_name: str
     side: str                # "LIFT" (buy) | "HIT" (sell)
     price: float             # execution price per 100 face
-    notional_mm: float       # signed, millions face
+    notional_mm: float       # signed, EUR-equivalent millions of face
     fair_price: float        # world fair at execution (for edge scoring)
     edge_eur: float          # mark-to-fair P&L captured at the fill
     realized_eur: float      # realized P&L this fill booked by closing
@@ -155,7 +177,7 @@ class Position:
 
     bond_code: str
     bond_name: str
-    net_mm: float = 0.0      # signed millions face (+ long / - short)
+    net_mm: float = 0.0      # signed EUR-equivalent millions (+ long / - short)
     avg_price: float = 0.0   # VWAP of the currently-open side
     realized_eur: float = 0.0
 
@@ -176,7 +198,7 @@ class Blotter:
     that updates on every transaction.
     """
 
-    def __init__(self, start_cash_eur: float = 0.0) -> None:
+    def __init__(self) -> None:
         self.positions: dict[str, Position] = {}
         self.trades: list[Trade] = []
         self.realized_eur: float = 0.0
@@ -237,9 +259,6 @@ class Blotter:
         return sum(p.market_value_pnl(marks.get(p.bond_code, p.avg_price))
                    for p in self.positions.values())
 
-    def total_eur(self, marks: dict[str, float]) -> float:
-        return self.realized_eur + self.unrealized_eur(marks)
-
     def open_positions(self) -> list[Position]:
         return [p for p in self.positions.values() if abs(p.net_mm) > 1e-9]
 
@@ -258,5 +277,5 @@ class Blotter:
 
 __all__ = [
     "DealerQuote", "RfqResult", "generate_quotes", "DEALERS",
-    "_TENOR_LIQUIDITY", "Trade", "Position", "Blotter",
+    "TENOR_LIQUIDITY", "FX_PER_EUR", "local_face_mm", "Trade", "Position", "Blotter",
 ]

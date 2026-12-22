@@ -1,7 +1,8 @@
 """Live sovereign-bond world engine for the Trading Simulation.
 
-This is the "world" behind the Trading Simulation page. It models, for ~15
-countries, a **live yield curve** at the 2y / 5y / 10y / 30y points, each moving
+This is the "world" behind the Trading Simulation page. It models, for 18
+countries, a **live yield curve** at the 2y / 5y / 10y / 30y points, each one a
+**real government bond** (ISIN, coupon, maturity) from the bond registry, moving
 in real time under
 
 * a per-tenor mean-reverting process (Vasicek / Ornstein-Uhlenbeck, the family
@@ -24,11 +25,11 @@ Two layers, deliberately separate:
   reads a locked snapshot. The page keeps the world in ``st.cache_resource`` so
   it survives Streamlit's per-interaction re-runs — exactly one world per session.
 
-Levels: the base curves below are **real sovereign yields** (bond quotes at the
-2 Dec 2026 close, see ``algohns/data/sovereign_seed_curves.csv``). With a live
-feed attached (:mod:`algohns.modules.market_feed`) the world also follows the
-real market in real time: every poll moves each curve's anchor and the tick
-noise plays around it. Paper only: nothing trades real money.
+Levels: the base curves are the **real closing yields** of those bonds
+(:mod:`algohns.modules.sovereign_bonds`). With a live feed attached
+(:mod:`algohns.modules.quotes`) the world also follows the real market: every
+new reading moves each curve's anchor and the tick noise plays around it. Paper
+only: nothing trades real money.
 """
 from __future__ import annotations
 
@@ -36,57 +37,16 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import date
 
 import numpy as np
 
-# ---------------------------------------------------------------------------
-# Bond maths (self-contained so the tick loop stays fast and dependency-free)
-# ---------------------------------------------------------------------------
-# The platform's full BondEngine (algohns.modules.bond_engine) does ICMA accrual,
-# multi-tax cash-flows and a QuantLib cross-check — too slow to re-run for ~60
-# instruments several times a second. For a live mid we only need a clean price
-# from a yield, so a textbook present value closes the loop here.
-
-
-def price_from_yield(
-    coupon_rate: float, ttm_years: float, ytm: float,
-    freq: int = 1, face: float = 100.0,
-) -> float:
-    """Clean price per 100 face of a plain-vanilla bond at yield ``ytm``.
-
-    Standard discounted cash-flow: ``freq`` coupons a year of ``face*coupon/freq``
-    plus ``face`` at maturity, discounted at ``ytm/freq`` per period. Handles
-    negative yields (post-2014 Europe) and the ~zero-yield limit.
-    """
-    n = max(1, int(round(ttm_years * freq)))
-    cpn = face * coupon_rate / freq
-    r = ytm / freq
-    if abs(r) < 1e-12:                       # flat-rate limit, avoid 0/0
-        return cpn * n + face
-    disc = (1.0 + r) ** (-n)
-    annuity = (1.0 - disc) / r
-    return cpn * annuity + face * disc
-
-
-def price_dv01(
-    coupon_rate: float, ttm_years: float, ytm: float,
-    freq: int = 1, face: float = 100.0,
-) -> float:
-    """Price change (points per 100 face) for a **1bp fall** in yield.
-
-    Central difference around ``ytm``; positive because price rises as yield
-    falls. Multiply by ``notional/100`` for the money DV01 of a position.
-    """
-    up = price_from_yield(coupon_rate, ttm_years, ytm + 1e-4, freq, face)
-    dn = price_from_yield(coupon_rate, ttm_years, ytm - 1e-4, freq, face)
-    return (dn - up) / 2.0
-
+from . import sovereign_bonds as sb
+from .sovereign_bonds import TENORS, SovereignBond, price_dv01, price_from_yield
 
 # ---------------------------------------------------------------------------
 # Universe
 # ---------------------------------------------------------------------------
-TENORS: tuple[int, ...] = (2, 5, 10, 30)   # curve points, in years
-
 #: per-tenor weight of a market's idiosyncratic jitter (long end a touch noisier)
 _IDIO_W = {2: 0.80, 5: 0.90, 10: 1.00, 30: 1.05}
 #: per-tenor loading on the shared risk factor (flight-to-quality bites the long end)
@@ -99,8 +59,8 @@ class CountrySpec:
 
     ``beta_riskoff`` is the loading on the global risk factor: safe havens are
     **negative** (yields fall in a panic, a flight to quality), risky issuers
-    **positive**. ``y2 .. y30`` is the base curve in percent: real market
-    levels (see the seed CSV), which a live feed then keeps moving.
+    **positive**. Levels, coupons and maturities are not here: they come from
+    the bond registry, so there is one source for them.
     """
 
     code: str
@@ -108,48 +68,48 @@ class CountrySpec:
     flag: str
     region: str
     rating: str
-    y2: float               # base 2y yield, %
-    y5: float               # base 5y yield, %
-    y10: float              # base 10y yield, %
-    y30: float              # base 30y yield, %
-    freq: int               # coupons per year (EU annual, US/UK/JP semi-annual)
     beta_riskoff: float     # risk-off loading (+ risky, - safe haven)
     tick_vol_bp: float      # idiosyncratic per-tick yield std-dev, in bp
     kappa: float = 0.04     # pull-back strength toward base per tick (lower = roams further)
 
+    def bonds(self) -> dict[int, SovereignBond]:
+        """The real bond behind each curve point (some have no 30y)."""
+        return sb.benchmarks(self.code)
+
     def base_curve(self) -> dict[int, float]:
-        """Base yield for each tenor."""
-        return {2: self.y2, 5: self.y5, 10: self.y10, 30: self.y30}
+        """Archived real yield (percent) at each curve point."""
+        return sb.benchmark_curve(self.code)
 
 
-# ~15 sovereigns across six contagion clusters. Base curves are REAL yields at
-# the 2 Dec 2026 close (bond quotes by ISIN; a few points interpolated or
-# estimated, every point is documented in algohns/data/sovereign_seed_curves.csv
-# and a test keeps this table and that file in sync).
+# 18 sovereigns across eight contagion clusters.
 # NB: ``tick_vol_bp`` is the per-tick yield jitter, tuned lively on purpose so
 # the tape never sits still; "Calmo" halves it, "Volatile" doubles it again.
 UNIVERSE: tuple[CountrySpec, ...] = (
     # ---- Core euro (the safe side of the single currency) ----
-    CountrySpec("DE", "Germany (Bund)",      "🇩🇪", "Core EU",      "AAA",  3.09,  3.14,  3.33,  3.73, 1, -1.00, 0.40),
-    CountrySpec("NL", "Netherlands (DSL)",   "🇳🇱", "Core EU",      "AAA",  3.10,  3.22,  3.42,  3.72, 1, -0.75, 0.42),
-    CountrySpec("FR", "France (OAT)",        "🇫🇷", "Core EU",      "A+",   3.58,  3.96,  4.48,  5.18, 1,  0.40, 0.55),
+    CountrySpec("DE", "Germany (Bund)",      "🇩🇪", "Core EU",      "AAA",  -1.00, 0.40),
+    CountrySpec("NL", "Netherlands (DSL)",   "🇳🇱", "Core EU",      "AAA",  -0.75, 0.42),
+    CountrySpec("FR", "France (OAT)",        "🇫🇷", "Core EU",      "A+",    0.40, 0.55),
     # ---- Euro periphery (the contagion cluster) ----
-    CountrySpec("IT", "Italy (BTP)",         "🇮🇹", "Periphery EU", "BBB+", 3.32,  3.74,  4.25,  4.87, 1,  1.15, 0.70),
-    CountrySpec("ES", "Spain (Bono)",        "🇪🇸", "Periphery EU", "A",    3.16,  3.37,  3.84,  4.45, 1,  0.85, 0.62),
-    CountrySpec("PT", "Portugal (OT)",       "🇵🇹", "Periphery EU", "A",    3.09,  3.30,  3.74,  4.35, 1,  0.95, 0.62),
-    CountrySpec("GR", "Greece (GGB)",        "🇬🇷", "Periphery EU", "BBB",  3.15,  3.54,  4.15,  4.80, 1,  1.30, 0.78),
+    CountrySpec("IT", "Italy (BTP)",         "🇮🇹", "Periphery EU", "BBB+",  1.15, 0.70),
+    CountrySpec("ES", "Spain (Bono)",        "🇪🇸", "Periphery EU", "A",     0.85, 0.62),
+    CountrySpec("PT", "Portugal (OT)",       "🇵🇹", "Periphery EU", "A",     0.95, 0.62),
+    CountrySpec("GR", "Greece (GGB)",        "🇬🇷", "Periphery EU", "BBB",   1.30, 0.78),
+    # ---- Switzerland ----
+    CountrySpec("CH", "Switzerland (Conf)",  "🇨🇭", "Switzerland",  "AAA",  -0.90, 0.28),
     # ---- Anglosphere ----
-    CountrySpec("US", "US Treasury",         "🇺🇸", "Anglo",        "AA+",  4.86,  4.91,  5.07,  5.42, 2, -0.65, 0.48),
-    CountrySpec("GB", "UK Gilt",             "🇬🇧", "Anglo",        "AA",   4.70,  4.93,  5.24,  5.68, 2,  0.15, 0.58),
+    CountrySpec("US", "US Treasury",         "🇺🇸", "Anglo",        "AA+",  -0.65, 0.48),
+    CountrySpec("GB", "UK Gilt",             "🇬🇧", "Anglo",        "AA",    0.15, 0.58),
+    CountrySpec("CA", "Canada (GoC)",        "🇨🇦", "Anglo",        "AA+",  -0.35, 0.46),
+    CountrySpec("AU", "Australia (ACGB)",    "🇦🇺", "Anglo",        "AAA",  -0.20, 0.52),
     # ---- Japan ----
-    CountrySpec("JP", "Japan (JGB)",         "🇯🇵", "Japan",        "A+",   1.60,  2.16,  2.77,  3.99, 2, -0.85, 0.34),
+    CountrySpec("JP", "Japan (JGB)",         "🇯🇵", "Japan",        "A+",   -0.85, 0.34),
     # ---- LatAm EM ----
-    CountrySpec("BR", "Brazil (NTN-F)",      "🇧🇷", "LatAm EM",     "BB",  10.95, 12.50, 13.00, 13.20, 2,  1.45, 1.90),
-    CountrySpec("MX", "Mexico (Mbono)",      "🇲🇽", "LatAm EM",     "BBB",  7.45,  8.35,  9.15,  9.95, 2,  1.10, 1.60),
+    CountrySpec("BR", "Brazil (NTN-F)",      "🇧🇷", "LatAm EM",     "BB",    1.45, 1.90),
+    CountrySpec("MX", "Mexico (Mbono)",      "🇲🇽", "LatAm EM",     "BBB",   1.10, 1.60),
     # ---- EMEA EM ----
-    CountrySpec("ZA", "South Africa (R)",    "🇿🇦", "EMEA EM",      "BB",   7.85,  8.34,  8.88,  9.45, 2,  1.50, 1.90),
-    CountrySpec("TR", "Türkiye (TURKGB)",    "🇹🇷", "EMEA EM",      "B+",  37.00, 33.50, 31.00, 30.00, 2,  2.00, 4.20),
-    CountrySpec("PL", "Poland (POLGB)",      "🇵🇱", "EMEA EM",      "A-",   4.70,  5.50,  5.90,  6.10, 1,  1.00, 0.95),
+    CountrySpec("ZA", "South Africa (SAGB)", "🇿🇦", "EMEA EM",      "BB",    1.50, 1.90),
+    CountrySpec("TR", "Türkiye (TURKGB)",    "🇹🇷", "EMEA EM",      "B+",    2.00, 4.20),
+    CountrySpec("PL", "Poland (POLGB)",      "🇵🇱", "EMEA EM",      "A-",    1.00, 0.95),
 )
 
 
@@ -221,7 +181,8 @@ EVENT_CATALOGUE: tuple[EventTemplate, ...] = (
 )
 
 REGIONS: tuple[str, ...] = (
-    "Core EU", "Periphery EU", "Anglo", "Japan", "LatAm EM", "EMEA EM",
+    "Core EU", "Periphery EU", "Switzerland", "Anglo", "Japan",
+    "LatAm EM", "EMEA EM",
 )
 
 
@@ -233,43 +194,43 @@ class CountryState:
     """Mutable live state for one country's whole curve, advanced each tick."""
 
     spec: CountrySpec
+    bonds: dict[int, SovereignBond]          # the real bond at each curve point
+    years: dict[int, float]                  # its life in coupon periods, in years
     yld: dict[int, float]                    # current yield per tenor
     prev: dict[int, float]                   # one tick ago (for up/down tint)
     open: dict[int, float]                   # at session open (session change)
     base: dict[int, float]                   # base/long-run curve
-    coupon: dict[int, float]                 # fixed coupon per benchmark
     pressure: dict[int, float] = field(default_factory=dict)
     price: dict[int, float] = field(default_factory=dict)
     dv01: dict[int, float] = field(default_factory=dict)
     hist: dict[int, deque] = field(default_factory=dict)
 
     @classmethod
-    def build(cls, spec: CountrySpec) -> "CountryState":
-        base = spec.base_curve()
-        coupon = {t: round(base[t], 2) for t in TENORS}
+    def build(cls, spec: CountrySpec, on: date) -> "CountryState":
+        base, bonds = spec.base_curve(), spec.bonds()
         cs = cls(
-            spec=spec,
+            spec=spec, bonds=bonds,
+            years={t: b.coupon_years(on) for t, b in bonds.items()},
             yld=dict(base), prev=dict(base), open=dict(base), base=dict(base),
-            coupon=coupon,
-            pressure={t: 0.0 for t in TENORS},
-            price={t: 0.0 for t in TENORS},
-            dv01={t: 0.0 for t in TENORS},
-            hist={t: deque(maxlen=240) for t in TENORS},
+            pressure={t: 0.0 for t in bonds},
+            hist={t: deque(maxlen=240) for t in bonds},
         )
         cs.refresh_prices()
-        for t in TENORS:
+        for t in cs.tenors:
             cs.hist[t].append(cs.price[t])
         return cs
+
+    @property
+    def tenors(self) -> tuple[int, ...]:
+        return tuple(self.bonds)
 
     def refresh_prices(self) -> None:
         # Yields and coupons are stored in PERCENT (3.55 = 3.55%); the pricing
         # helpers want decimal fractions, so convert on the way in.
-        s = self.spec
-        for t in TENORS:
-            y = self.yld[t] / 100.0
-            c = self.coupon[t] / 100.0
-            self.price[t] = price_from_yield(c, t, y, s.freq)
-            self.dv01[t] = price_dv01(c, t, y, s.freq)
+        for t, b in self.bonds.items():
+            args = (b.coupon / 100.0, self.years[t], self.yld[t] / 100.0, b.freq)
+            self.price[t] = price_from_yield(*args)
+            self.dv01[t] = price_dv01(*args)
 
 
 @dataclass
@@ -304,13 +265,15 @@ class RateWorld:
 
     def __init__(
         self, seed: int = 0, difficulty: str = "Normale",
-        tick_dt: float = 0.15,
+        tick_dt: float = 0.15, on: date | None = None,
     ) -> None:
         self.rng = np.random.default_rng(seed)
         self.difficulty = difficulty
         self.tick_dt = tick_dt              # wall-clock seconds between ticks
+        self._fixed_date = on is not None
+        self.today = max(on or date.today(), sb.registry_date())
         self.states: dict[str, CountryState] = {
-            spec.code: CountryState.build(spec) for spec in UNIVERSE
+            spec.code: CountryState.build(spec, self.today) for spec in UNIVERSE
         }
         self.events: deque[LiveEvent] = deque(maxlen=60)
         self.ticks = 0
@@ -323,7 +286,7 @@ class RateWorld:
         self.sim_events = True              # fire simulated geopolitical shocks?
         self.live = False                   # follow a real-market feed?
         self.feed = None                    # object with .latest() -> FeedSnapshot
-        self._feed_version = -1             # last feed snapshot applied
+        self._feed_version: object = None   # last feed snapshot applied
         self._needs_snap = True             # snap yields onto the next anchor
         self.sources: dict[str, str] = {}   # per-country data provenance label
         self.feed_time: float | None = None # data timestamp of the last anchor
@@ -346,7 +309,7 @@ class RateWorld:
             if live == self.live:
                 return
             self.live = live
-            self._feed_version = -1
+            self._feed_version = None
             self._needs_snap = True
             if not live:
                 for cs in self.states.values():
@@ -370,7 +333,7 @@ class RateWorld:
                 cs = self.states.get(code)
                 if cs is None:
                     continue
-                for t in TENORS:
+                for t in cs.tenors:
                     lvl = curve.get(t)
                     if lvl is None or not np.isfinite(lvl):
                         continue
@@ -400,6 +363,17 @@ class RateWorld:
                            snap.data_time)
         self._feed_version = snap.version
 
+    def roll_date(self, on: date) -> None:
+        """Move settlement to a new day: every bond is one day shorter."""
+        with self._lock:
+            on = max(on, sb.registry_date())
+            if on == self.today:
+                return
+            self.today = on
+            for cs in self.states.values():
+                cs.years = {t: b.coupon_years(on) for t, b in cs.bonds.items()}
+                cs.refresh_prices()
+
     # ------------------------------------------------------------ pure step
     def tick(self) -> None:
         """Advance the whole world one step. Pure given ``self.rng``.
@@ -414,7 +388,7 @@ class RateWorld:
             common = self.rng.standard_normal() * 1.1 * vol_mult   # bp, shared
             for cs in self.states.values():
                 s = cs.spec
-                for t in TENORS:
+                for t in cs.tenors:
                     cs.prev[t] = cs.yld[t]
                     idio = (self.rng.standard_normal()
                             * s.tick_vol_bp * vol_mult * _IDIO_W[t])
@@ -423,7 +397,7 @@ class RateWorld:
                     cs.yld[t] += (target - cs.yld[t]) * s.kappa + shock_bp / 100.0
                     cs.pressure[t] *= 0.97     # event pressure fades each tick
                 cs.refresh_prices()
-                for t in TENORS:
+                for t in cs.tenors:
                     cs.hist[t].append(cs.price[t])
             base_rate_per_tick = 0.022 * ev_mult   # ~1 event / 7s at Normale
             # Always draw, so the RNG stream (and tests) do not depend on the
@@ -457,7 +431,7 @@ class RateWorld:
 
         for code, w in affected.items():
             cs = self.states[code]
-            for t in TENORS:
+            for t in cs.tenors:
                 if tpl.scale_by_beta:
                     bp = cs.spec.beta_riskoff * mag * w * shape[t]
                 else:
@@ -473,6 +447,10 @@ class RateWorld:
         ))
 
     # ------------------------------------------------------------- snapshot
+    def _source(self, code: str) -> str:
+        """Where a country's level comes from: live data, archive or simulation."""
+        return self.sources.get(code, "SEED" if self.live else "SIM")
+
     def snapshot(self) -> dict:
         """A consistent, lock-safe copy of the world for the UI to render.
 
@@ -485,7 +463,7 @@ class RateWorld:
             for cs in self.states.values():
                 s = cs.spec
                 curve = {}
-                for t in TENORS:
+                for t in cs.tenors:
                     curve[t] = {
                         "yield": cs.yld[t],
                         "price": cs.price[t],
@@ -495,9 +473,9 @@ class RateWorld:
                         "spread_vs_bund_bp": (cs.yld[t] - de[t]) * 100.0,
                     }
                 rows.append({
-                    "src": self.sources.get(s.code, "SIM"),
+                    "src": self._source(s.code),
                     "code": s.code, "name": s.name, "flag": s.flag,
-                    "region": s.region, "rating": s.rating, "freq": s.freq,
+                    "region": s.region, "rating": s.rating,
                     "yield": cs.yld[10], "price": cs.price[10],
                     "dv01": cs.dv01[10],
                     "chg_tick_bp": (cs.yld[10] - cs.prev[10]) * 100.0,
@@ -521,14 +499,16 @@ class RateWorld:
         """Live view of one curve point for the RFQ desk."""
         with self._lock:
             cs = self.states[code]
-            s = cs.spec
+            s, bond = cs.spec, cs.bonds[tenor]
             de = self.states["DE"].yld[tenor]
             return {
                 "code": f"{code}_{tenor}y", "country": code, "tenor": tenor,
-                "src": self.sources.get(code, "SIM"),
-                "name": s.name, "display": f"{s.name} {tenor}y",
+                "src": self._source(code),
+                "name": s.name, "display": f"{bond.name} ({tenor}y)",
+                "isin": bond.isin, "bond": bond.name,
+                "maturity": bond.maturity, "currency": bond.currency,
                 "flag": s.flag, "region": s.region, "rating": s.rating,
-                "freq": s.freq, "coupon": cs.coupon[tenor],
+                "freq": bond.freq, "coupon": bond.coupon,
                 "yield": cs.yld[tenor], "price": cs.price[tenor],
                 "dv01": cs.dv01[tenor],
                 "spread_vs_bund_bp": (cs.yld[tenor] - de) * 100.0,
@@ -540,7 +520,7 @@ class RateWorld:
         with self._lock:
             out = {}
             for code, cs in self.states.items():
-                for t in TENORS:
+                for t in cs.tenors:
                     out[f"{code}_{t}y"] = cs.price[t]
             return out
 
@@ -559,6 +539,8 @@ class RateWorld:
         while not self._stop.is_set():
             if not self.paused:
                 try:
+                    if not self._fixed_date:
+                        self.roll_date(date.today())
                     self._sync_feed()
                     self.tick()
                 except Exception:  # noqa: BLE001 - a bad tick must not kill the world
@@ -570,7 +552,7 @@ class RateWorld:
 
 
 __all__ = [
-    "price_from_yield", "price_dv01", "CountrySpec", "UNIVERSE", "TENORS",
+    "CountrySpec", "UNIVERSE", "TENORS",
     "CURVE_SHAPES", "EventTemplate", "EVENT_CATALOGUE", "REGIONS",
     "CountryState", "LiveEvent", "RateWorld",
 ]
