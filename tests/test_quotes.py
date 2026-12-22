@@ -1,204 +1,38 @@
-"""Quote layer: IBKR first, then Yahoo, then archive, always labelled.
-
-IBKR is exercised with a fake gateway: no network, no account, no real library
-session. What a fake cannot prove is that a real Gateway answers the same way.
-"""
+"""Live prices: bonds marked to the Yahoo feed, stock quotes, histories."""
 from __future__ import annotations
 
-import ast
-import asyncio
-import time
-from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
+from datetime import date
 
 import pandas as pd
 import pytest
 
 from algohns.config.settings import DEFAULT_PASSCODE, Settings
 from algohns.core import data_providers as dp
-from algohns.modules import ibkr_feed as ib
 from algohns.modules import market_feed as mf
 from algohns.modules import quotes as qt
-from algohns.modules import sovereign_bonds as sb
-
-BUND = sb.benchmarks("DE")[10]
 
 
-def _q(key, bid=None, ask=None, last=None, close=None):
-    return ib.IbkrQuote(key, bid, ask, last, close, ts=time.time(), delayed=False)
-
-
-def _snap(version=1):
-    seed = mf.load_seed_curves().curves
-    return mf.FeedSnapshot(
-        version=version, fetched_at=0.0, data_time=1.0, now=seed,
-        prev_close=seed, source={c: "ETF" for c in seed})
-
-
-# ------------------------------------------------------------- safety
-def test_adapter_is_read_only_market_data():
-    """No order, account or position call may appear in the IBKR adapter."""
-    tree = ast.parse(Path(ib.__file__).read_text(encoding="utf-8"))
-    names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    bad = [n for n in names if any(w in n.lower() for w in (
-        "order", "trade", "account", "position", "execution", "portfolio", "pnl"))]
-    assert bad == []
-
-
-def test_ibkr_stays_off_with_the_public_default_passcode(monkeypatch):
-    monkeypatch.setenv("IBKR_HOST", "127.0.0.1")
-    for code in ("", DEFAULT_PASSCODE):
+def test_default_passcode_is_recognised(monkeypatch):
+    for code, public in (("", True), (DEFAULT_PASSCODE, True), ("my own code", False)):
         monkeypatch.setenv("ALGO_APP_PASSCODE", code)
-        assert not Settings().ibkr_configured
-        assert "ALGO_APP_PASSCODE" in Settings().ibkr_blocked_reason
-    monkeypatch.setenv("ALGO_APP_PASSCODE", "my own long code")
-    assert Settings().ibkr_configured and not Settings().ibkr_blocked_reason
-    monkeypatch.setenv("IBKR_HOST", "")
-    assert not Settings().ibkr_configured
+        assert Settings().uses_default_passcode is public
 
 
-# ------------------------------------------------------------- fake gateway
-@dataclass
-class _FakeTicker:
-    bid: float = float("nan")
-    ask: float = float("nan")
-    last: float = float("nan")
-    close: float = float("nan")
-    marketDataType: int = 1
-    time: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+# ------------------------------------------------------------- bonds
+def test_bonds_follow_the_feed_and_start_from_the_archived_closes():
+    feed = mf.YahooRatesFeed()                       # never started: no network
+    assert {m.source for m in feed.bond_marks()} == {"SEED"}
 
-
-class _FakeIB:
-    """Knows one Bund by ISIN and one stock; everything else is unknown."""
-
-    log: list = []
-
-    def __init__(self):
-        self.up = False
-
-    async def connectAsync(self, host, port, clientId, **kw):
-        self.log.append(("connect", host, port, clientId, kw))
-        self.up = True
-
-    def isConnected(self):
-        return self.up
-
-    def disconnect(self):
-        self.up = False
-
-    def reqMarketDataType(self, kind):
-        self.log.append(("type", kind))
-
-    async def reqContractDetailsAsync(self, c):
-        known = c.secId == BUND.isin and c.exchange == "" or c.symbol == "AAPL"
-        await asyncio.sleep(0)
-        return [type("D", (), {"contract": c})] if known else []
-
-    def reqMktData(self, contract, *_):
-        if contract.secType == "STK":
-            return _FakeTicker(bid=-1, ask=-1, last=340.0, close=338.0,
-                               marketDataType=3)
-        return _FakeTicker(bid=106.40, ask=106.60, close=106.00)
-
-
-def test_feed_subscribes_by_isin_and_publishes_quotes():
-    pytest.importorskip("ib_async")
-    _FakeIB.log = []
-    feed = ib.IbkrFeed("gw", 4002, 5, bonds=[BUND.isin, "FR0000000000"],
-                       ib_factory=_FakeIB)
-    feed.want(["AAPL", "^VIX"])
-    feed.start()
-    deadline = time.time() + 10
-    while len(feed.quotes()) < 2 and time.time() < deadline:
-        time.sleep(0.05)
-    got, status = feed.quotes(), feed.status()
-    feed.stop()
-    assert got[BUND.isin].price == pytest.approx(106.5)
-    assert got["AAPL"].price == 340.0 and got["AAPL"].bid is None
-    assert got["AAPL"].delayed and not got[BUND.isin].delayed
-    assert status["connected"] and status["unknown"] == ["FR0000000000", "^VIX"]
-    assert _FakeIB.log[0][-1]["readonly"] is True
-
-
-def test_dead_gateway_reports_the_error_and_serves_nothing():
-    class Down(_FakeIB):
-        async def connectAsync(self, *a, **k):
-            raise ConnectionRefusedError("gateway off")
-    feed = ib.IbkrFeed("gw", ib_factory=Down).start()
-    deadline = time.time() + 5
-    while feed.last_error is None and time.time() < deadline:
-        time.sleep(0.02)
-    feed.stop()
-    assert "gateway off" in feed.status()["last_error"]
-    assert not feed.connected and feed.quotes() == {}
-
-
-def test_line_limit_is_respected():
-    feed = ib.IbkrFeed("gw", bonds=[])
-    feed.want(f"SYM{i}" for i in range(500))
-    assert feed.status()["lines"] == ib.MAX_LINES
-
-
-@pytest.mark.parametrize("symbol,expected", [
-    ("AAPL", ("AAPL", "SMART", "USD")), ("BRK.B", ("BRK B", "SMART", "USD")),
-    ("BRK-B", ("BRK B", "SMART", "USD")), ("ENEL.MI", ("ENEL", "BVME", "EUR")),
-    ("^VIX", None), ("EURUSD=X", None), ("7203.T", None),
-])
-def test_stock_symbols_map_to_ibkr(symbol, expected):
-    assert ib.stock_spec(symbol) == expected
-
-
-# ------------------------------------------------------------- bonds overlay
-def test_direct_bond_quote_replaces_the_estimate():
-    on = sb.registry_date() + timedelta(days=1)
-    out = qt.overlay_ibkr(_snap(), {BUND.isin: _q(BUND.isin, 105.4, 105.6, close=106.0)}, on)
-    assert out.source["DE"] == "IBKR" and out.source["FR"] == "ETF"
-    assert out.now["DE"][10] == pytest.approx(BUND.yield_at(105.5, on))
-    assert out.now["DE"][10] > out.prev_close["DE"][10]      # price fell today
-    assert out.now["DE"][2] == _snap().now["DE"][2]           # others untouched
-    assert out.bond_yields == {BUND.isin: out.now["DE"][10]}
-
-
-def test_implausible_quote_is_ignored():
-    # A Brazilian bond quoted per 1000 instead of per 100 must not reach the desk.
-    ntnf = sb.benchmarks("BR")[10]
-    snap = _snap()
-    out = qt.overlay_ibkr(snap, {ntnf.isin: _q(ntnf.isin, last=ntnf.price * 10)},
-                          sb.registry_date())
-    assert out.now == snap.now and out.bond_yields == {}
-
-
-class _Yahoo:
-    def __init__(self, snap):
-        self.snap, self.seed = snap, mf.load_seed_curves()
-
-    def latest(self):
-        return self.snap
-
-    def status(self):
-        return {"ok": self.snap is not None}
-
-
-def test_live_market_prefers_ibkr_and_works_without_it():
-    assert qt.LiveMarket(_Yahoo(None)).latest() is None
-    plain = qt.LiveMarket(_Yahoo(_snap()))
-    assert plain.latest().source["DE"] == "ETF" and plain.status()["ibkr"] is None
-
-    feed = ib.IbkrFeed("gw", bonds=[])
-    both = qt.LiveMarket(_Yahoo(_snap()), feed)
-    first = both.latest()
-    assert first.source["DE"] == "ETF"
-    feed._quotes = {BUND.isin: _q(BUND.isin, last=BUND.price)}
-    feed.version += 1
-    second = both.latest()
-    assert second.source["DE"] == "IBKR" and second.version != first.version
-    assert both.latest() is second                            # cached until news
-    marks = {m.bond.isin: m for m in both.bond_marks(["DE"])}
-    assert marks[BUND.isin].source == "IBKR"
-
-    only_ibkr = qt.LiveMarket(_Yahoo(None), feed).latest()    # Yahoo still down
-    assert only_ibkr.source["DE"] == "IBKR" and only_ibkr.source["IT"] == "SEED"
+    seed = feed.seed.curves
+    up = {c: {t: y + 0.10 for t, y in ys.items()} for c, ys in seed.items()}
+    feed._snap = mf.FeedSnapshot(
+        version=1, fetched_at=0.0, data_time=1.0, now=up, prev_close=seed,
+        source={c: "ETF" for c in seed})
+    marks = feed.bond_marks(["DE"])
+    assert marks and {m.bond.country for m in marks} == {"DE"}
+    for m in marks:
+        assert m.source == "ETF"
+        assert m.yield_pct - m.bond.yield_pct == pytest.approx(0.10)
 
 
 # ------------------------------------------------------------- stocks

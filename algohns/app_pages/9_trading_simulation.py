@@ -16,8 +16,7 @@ re-runs — exactly one world per session.
 
 Real market: every curve point is a real government bond (ISIN, coupon,
 maturity) starting from its real closing yield. In "Mercato reale" mode the
-curves follow :func:`algohns.modules.quotes.live_market`: Interactive Brokers
-quotes when a Gateway is configured, Yahoo Finance otherwise. Dealers are
+curves follow Yahoo Finance (:mod:`algohns.modules.market_feed`). Dealers are
 simulated and nothing trades real money.
 """
 from __future__ import annotations
@@ -28,10 +27,9 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from algohns.config import get_settings
 from algohns.core import persistence
 from algohns.modules import sovereign_bonds as sb
-from algohns.modules.quotes import LiveMarket, live_market
+from algohns.modules.market_feed import YahooRatesFeed, shared_feed
 from algohns.modules.rate_world import REGIONS, RateWorld
 from algohns.modules.rfq_sim import (
     TENOR_LIQUIDITY, Blotter, generate_quotes, local_face_mm,
@@ -57,8 +55,8 @@ header(
 paper_lock_banner()
 st.caption(
     f"Titoli di Stato veri di 18 paesi (ISIN, cedola, scadenza), chiusure reali "
-    f"del {SEED_DAY} (fonte {sb.SOURCE}), poi mossi in tempo reale da Interactive "
-    "Brokers se collegato, altrimenti da Yahoo Finance (ritardo tipico ~15 min). "
+    f"del {SEED_DAY} (fonte {sb.SOURCE}), poi mossi in tempo reale da Yahoo "
+    "Finance (ritardo tipico ~15 min). "
     "Dealer simulati, solo paper."
 )
 
@@ -73,7 +71,7 @@ BUND_HELP = "Verde = rendimento in calo (prezzo su). Rosso = rendimento in salit
 @st.cache_resource(show_spinner=False)
 def _world(seed: int) -> RateWorld:
     """One live world per seed, already ticking on its background thread."""
-    return RateWorld(seed=seed).attach_feed(live_market()).start()
+    return RateWorld(seed=seed).attach_feed(shared_feed()).start()
 
 
 _LIFE_DEFAULT = {"trades": 0, "realized": 0.0, "edge_sum": 0.0,
@@ -87,11 +85,10 @@ ss.setdefault("ts_rfq", None)           # active RFQ: dict or None
 ss.setdefault("ts_flash", None)         # last-fill confirmation message
 ss.setdefault("ts_life", {**_LIFE_DEFAULT, **(persistence.load_state(SCORE_KEY) or {})})
 
-feed = live_market()
+feed = shared_feed()
 world = _world(ss["ts_seed"])
 
 SRC_STYLE = {   # provenance badge per curve: label, colour, tooltip
-    "IBKR": ("IBKR", "#D81222", "Quotazione diretta del titolo da Interactive Brokers"),
     "LIVE": ("LIVE", "#16C784", "Rendimenti reali Yahoo (CBOE ^FVX/^TNX/^TYX)"),
     "ETF": ("ETF", "#3B82F6", "Movimento reale degli ETF sui titoli di Stato di quel paese"),
     "ETF+RISK": ("ETF+R", "#8B5CF6", "Bund reale + spread mosso da VIX ed Euro Stoxx reali"),
@@ -128,7 +125,7 @@ with st.sidebar:
     mode = st.radio(
         "Fonte prezzi", ["📡 Mercato reale", "🎲 Simulazione pura"],
         key="ts_mode",
-        help="Reale: le curve seguono i dati IBKR / Yahoo Finance e il rumore "
+        help="Reale: le curve seguono i dati di Yahoo Finance e il rumore "
              "intraday gira attorno al livello vero. Simulazione: partono dai "
              "livelli reali e poi vanno per conto loro.",
     )
@@ -176,19 +173,6 @@ with st.sidebar:
                        f"{SEED_DAY}. Errore: {fst['last_error'][:120]}")
         else:
             st.caption("📡 Collegamento a Yahoo Finance in corso…")
-        ib = fst["ibkr"]
-        if ib is None and get_settings().ibkr_blocked_reason:
-            st.caption("🏦 IBKR spento: con il codice di accesso predefinito le "
-                       "quotazioni non sono riservate a te. Imposta "
-                       "`ALGO_APP_PASSCODE`.")
-        elif ib is None:
-            st.caption("🏦 IBKR non collegato: serve un IB Gateway acceso "
-                       "(istruzioni in docs/ORACLE_SETUP.md).")
-        elif ib["connected"]:
-            st.caption(f"🏦 IBKR collegato: {ib['quotes']} titoli quotati su "
-                       f"{ib['lines']} richiesti")
-        else:
-            st.caption(f"🏦 IBKR non raggiungibile: {(ib['last_error'] or 'attendo')[:120]}")
         if st.button("↻ Aggiorna dati reali ora", width="stretch"):
             feed.refresh_now()
 
@@ -582,8 +566,7 @@ with st.expander("ℹ️ Come funziona / come si gioca"):
         f"il suo ISIN, partito dalla chiusura del {SEED_DAY}. Brasile e Turchia "
         "non hanno un 30 anni a tasso fisso, quindi quel punto non c'è.\n"
         "- **Mercato reale**: ogni 60s il desk legge Yahoo Finance e sposta le "
-        "curve; con un IB Gateway collegato usa le quotazioni IBKR del singolo "
-        "titolo. Etichette: **IBKR** = prezzo diretto del titolo; **LIVE** = "
+        "curve. Etichette: **LIVE** = "
         "rendimenti Treasury veri; **ETF** = movimento degli ETF sui titoli di "
         "quel paese, convertito in rendimento con la duration; **ETF+R** = Bund "
         "reale più spread mosso da VIX ed Euro Stoxx; **FX** = tassi USA più "
@@ -603,7 +586,7 @@ with st.expander("ℹ️ Come funziona / come si gioca"):
     )
 
 code_panel(
-    [("rate_world", RateWorld), ("quotes", LiveMarket),
+    [("rate_world", RateWorld), ("market_feed", YahooRatesFeed),
      ("rfq_sim", Blotter)],
     title="Engine source",
     intro="Il motore del mondo, le quotazioni live e il blotter, pescati live con inspect.",

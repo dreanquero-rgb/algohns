@@ -188,14 +188,14 @@ class TestSovereignSource:
 
     @pytest.fixture
     def marked(self, monkeypatch):
-        from algohns.modules import quotes, sovereign_bonds as sb
+        from algohns.modules import market_feed, sovereign_bonds as sb
 
         class Fixed:
             def bond_marks(self, codes=None):
                 up = {t: y + 0.10 for t, y in sb.benchmark_curve("US").items()}
                 return sb.mark_registry({"US": up}, {"US": "LIVE"},
                                         on=sb.registry_date())
-        monkeypatch.setattr(quotes, "live_market", Fixed)
+        monkeypatch.setattr(market_feed, "shared_feed", Fixed)
         bonds, status = load_universe("sovereign")
         assert status == "live:sovereign"
         return bonds

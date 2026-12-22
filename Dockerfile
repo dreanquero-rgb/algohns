@@ -19,8 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# The full set: docker-compose.yml runs Celery from this same image, and the
-# Interactive Brokers client is only useful on a machine you control.
+# The full set: docker-compose.yml runs Celery from this same image.
 COPY requirements.txt requirements-full.txt ./
 RUN pip install -r requirements-full.txt
 

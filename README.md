@@ -17,8 +17,7 @@ python_version: "3.11"
 A Streamlit platform for government bonds, paper trading and quant research.
 
 > **Paper trading only.** Real-money execution is locked platform-wide: the
-> Alpaca engine refuses to build a non-paper client, and the Interactive Brokers
-> connection can only read prices.
+> Alpaca engine refuses to build a non-paper client.
 
 ## Sections
 
@@ -36,23 +35,23 @@ A Streamlit platform for government bonds, paper trading and quant research.
 
 Every price carries the name of its source. The first one that answers wins:
 
-| | Interactive Brokers | Yahoo Finance | Shipped with the app |
-|---|---|---|---|
-| Government bonds | bid/ask of the single bond | country ETFs, US yields and futures move the last real close | closes of 21 Dec 2026 |
-| Stocks and ETFs | bid/ask | quote with bid/ask, or last 15-minute bar | - |
-| Histories, news, fundamentals | - | yes | S&P 500 and US 10-year monthly series, fundamentals table |
+| | Yahoo Finance | Shipped with the app |
+|---|---|---|
+| Government bonds | US yields, country bond ETFs and currencies move the last real close | closes of 21 Dec 2026 |
+| Stocks and ETFs | quote with bid/ask, or last 15-minute bar | - |
+| Histories, news, fundamentals | yes | S&P 500 and US 10-year monthly series, fundamentals table |
 
-Yahoo needs no key and works everywhere. Interactive Brokers is optional and
-needs **your own IB Gateway or TWS running on the same machine or network, or reachable through an SSH tunnel**: see
-[`docs/ORACLE_SETUP.md`](docs/ORACLE_SETUP.md#interactive-brokers-prices-optional).
-It cannot work on Streamlit Community Cloud or Hugging Face.
+Yahoo needs no key and works everywhere. It does not quote single government
+bonds, so a bond's live price is its last real close moved by the market of its
+country: a realistic level, not a dealer's quote. Yahoo data is delayed by about
+15 minutes on many markets.
 
 ## Quick start
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt        # or requirements-full.txt for everything
-cp .env.example .env                   # Alpaca paper keys, login code, IBKR
+cp .env.example .env                   # Alpaca paper keys, login code
 streamlit run app.py                   # http://localhost:8501
 ```
 
@@ -78,7 +77,6 @@ is in [`.env.example`](.env.example). The ones that matter most:
 | `ALGO_APP_PASSCODE` | Login code. **Set your own**: the default is in this public repository. |
 | `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` | Alpaca **paper** keys, HFT account |
 | `ALPACA_PM_API_KEY`, `ALPACA_PM_SECRET_KEY` | Second paper account for Portfolio Management |
-| `IBKR_HOST`, `IBKR_PORT` | Your IB Gateway or TWS (read-only prices) |
 | `ALGO_WORKER_ENABLED` | Lets the background worker place paper orders |
 
 ## Keeping the data current

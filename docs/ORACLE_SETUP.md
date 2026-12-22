@@ -92,46 +92,6 @@ Portfolio strategy) and the trader picks it up on its next cycle.
 - The dashboard is behind the passcode login; for real privacy also put it
   behind HTTPS (e.g. a Caddy reverse proxy) and set a strong `ALGO_APP_PASSCODE`.
 
-## Interactive Brokers prices (optional)
-
-Without this step the app uses Yahoo Finance. With it, stocks and government bonds
-show the bid and ask of your own IBKR market-data subscriptions. The app **reads
-prices only**: it has no code that sends orders or reads the account.
-
-1. Install **IB Gateway** (from the Interactive Brokers site) on your PC and log in.
-   IBKR asks you to log in again about once a week. The official Linux installer is
-   for x86 machines, so on an ARM VM (Ampere A1, the free one) leave the Gateway on
-   the PC and lend its port to the VM with an SSH tunnel, open while you use it:
-   ```bash
-   ssh -N -R 4001:127.0.0.1:4001 ubuntu@<public-ip>
-   ```
-2. In *Configure > Settings > API > Settings*:
-   * keep **Read-Only API** on;
-   * note the **socket port**: 4001 for a live login, 4002 for a paper one
-     (TWS: 7496 and 7497);
-   * keep *Allow connections from localhost only* on. The containers of
-     `docker-compose.oracle.yml` share the VM's network, so they count as local.
-     Never open this port to the internet.
-3. In `.env`:
-   ```
-   ALGO_APP_PASSCODE=choose-your-own-code   # required, see below
-   IBKR_HOST=127.0.0.1                      # host.docker.internal with Docker Desktop
-   IBKR_PORT=4001
-   ```
-4. Without Docker, also run `pip install ib_async`. Then restart the app. The home
-   page shows *Interactive Brokers: Connected* and how many instruments answer.
-
-Good to know:
-
-* IBKR stays **off while the login code is the default one**: those prices are
-  licensed to you, and the default code is public.
-* What you see depends on your subscriptions. Without one IBKR sends delayed
-  prices, or none; the app then falls back to Yahoo for that instrument.
-* A paper login gets market data only if you share it from the live account
-  (*Client Portal > Settings > Paper Trading Account*).
-* It cannot work on Streamlit Community Cloud or Hugging Face: no Gateway runs
-  there.
-
 ## Updating
 ```bash
 cd algohns && git pull

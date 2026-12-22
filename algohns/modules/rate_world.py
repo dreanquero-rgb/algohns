@@ -27,7 +27,7 @@ Two layers, deliberately separate:
 
 Levels: the base curves are the **real closing yields** of those bonds
 (:mod:`algohns.modules.sovereign_bonds`). With a live feed attached
-(:mod:`algohns.modules.quotes`) the world also follows the real market: every
+(:mod:`algohns.modules.market_feed`) the world also follows the real market: every
 new reading moves each curve's anchor and the tick noise plays around it. Paper
 only: nothing trades real money.
 """

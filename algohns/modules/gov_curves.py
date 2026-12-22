@@ -4,7 +4,7 @@ Each market's curve is fitted to real bonds. The sources are tried in order and
 every curve says which one it used:
 
 1. ``marks``: the bond registry (:mod:`algohns.modules.sovereign_bonds`) valued
-   at the live market, IBKR first and Yahoo otherwise. Covers all 18 countries;
+   at the live market (Yahoo Finance). Covers all 18 countries;
    with no live data it returns the archived closes.
 2. ``lseg``: a "Comparable Bonds" export committed under
    ``algohns/data/lseg_curves/`` (the Italian one ships with the repo). Denser,
@@ -228,7 +228,7 @@ class CountryCurve:
     code: str
     name: str
     instrument: str
-    source: str                       # "IBKR", "ETF", ... | "archive" | "lseg" | "fred"
+    source: str                       # "LIVE", "ETF", ... | "archive" | "lseg" | "fred"
     points: pd.DataFrame = field(default_factory=pd.DataFrame)  # years, yield
     as_of: str | None = None
     n_instruments: int = 0
@@ -295,7 +295,7 @@ def marks_term_structure(code: str, marks=None) -> CountryCurve:
         log.info("Nelson-Siegel fit failed for %s: %s", code, exc)
         fit = None
     sources = {r.source for r in rows} - {"SEED"}
-    source = "IBKR" if "IBKR" in sources else (sorted(sources) or ["archive"])[0]
+    source = (sorted(sources) or ["archive"])[0]
     return CountryCurve(m.code, m.name, m.instrument, source, pts,
                         on.isoformat(), len(pts), fit)
 
@@ -516,9 +516,9 @@ def load_term_structures(
 
     wanted = codes or list(MARKETS)
     if allow_live:
-        from .quotes import live_market
+        from .market_feed import shared_feed
 
-        marks = live_market().bond_marks(wanted)
+        marks = shared_feed().bond_marks(wanted)
     else:
         marks = sb.mark_registry(codes=wanted)
     curves: list[CountryCurve] = []

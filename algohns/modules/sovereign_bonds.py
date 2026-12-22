@@ -13,7 +13,7 @@ they have no 30y point: the registry never invents an instrument.
 
 One file, three users: the Trading Simulation trades these ISINs, the Global
 government curves are fitted through them, and the bond screener lists them.
-Live feeds (Yahoo Finance, Interactive Brokers) then move the levels from here.
+The live feed (Yahoo Finance) then moves the levels from here.
 """
 from __future__ import annotations
 
@@ -235,33 +235,26 @@ class BondMark:
     bond: SovereignBond
     yield_pct: float
     price: float
-    source: str              # "IBKR", "LIVE", "ETF", ... or "SEED"
+    source: str              # "LIVE", "ETF", "ETF+RISK", "FX" or "SEED"
 
 
 def mark_registry(
     levels: dict[str, dict[int, float]] | None = None,
     sources: dict[str, str] | None = None,
-    bond_yields: dict[str, float] | None = None,
     *, on: date | None = None, codes: list[str] | None = None,
 ) -> list[BondMark]:
     """Value every bond at live curve levels (percent).
 
-    A direct quote for the ISIN (``bond_yields``, from IBKR) wins; otherwise the
-    bond's archived yield moves by the live shift of its part of the curve.
+    Each bond's archived yield moves by the live shift of its part of the curve.
     With no arguments this returns the archived closes, labelled ``SEED``.
     """
     levels, sources = levels or {}, sources or {}
-    bond_yields = bond_yields or {}
     out: list[BondMark] = []
     for b in registry():
         if codes is not None and b.country not in codes:
             continue
         settle = on or b.as_of
         if b.maturity <= settle:
-            continue
-        direct = bond_yields.get(b.isin)
-        if direct is not None and math.isfinite(direct):
-            out.append(BondMark(b, direct, b.price_at(direct, settle), "IBKR"))
             continue
         now = levels.get(b.country)
         if not now:

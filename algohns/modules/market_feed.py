@@ -23,8 +23,7 @@ signal it does have, and every point is labelled with where it came from:
 
 Levels are therefore ``archived close + real move since``. Yahoo data is
 delayed (about 15 minutes) and the ETF / FX mapping is an approximation, so
-this is a realistic anchor, not a dealer screen. With an Interactive Brokers
-gateway configured, :mod:`algohns.modules.quotes` puts real bond quotes on top.
+this is a realistic anchor, not a dealer screen.
 
 Layers, as elsewhere in the platform:
 
@@ -309,14 +308,13 @@ def compute_levels(
 class FeedSnapshot:
     """One published state of the real market, immutable once built."""
 
-    version: object                              # changes whenever the data does
+    version: int                                 # grows with every reading
     fetched_at: float                            # wall clock of the poll
     data_time: float | None                      # newest market timestamp used
     now: dict[str, dict[int, float]]             # live levels, %
     prev_close: dict[str, dict[int, float]]      # levels at the previous close, %
     source: dict[str, str]                       # per-country provenance label
     fx: dict[str, float] = field(default_factory=dict)          # units per 1 EUR
-    bond_yields: dict[str, float] = field(default_factory=dict)  # ISIN -> direct quote
     quotes: dict[str, float] = field(default_factory=dict)      # display quotes
     quote_chg_pct: dict[str, float] = field(default_factory=dict)
     news: tuple[dict, ...] = ()
@@ -412,8 +410,8 @@ class YahooRatesFeed:
     """Polls Yahoo Finance on a daemon thread and publishes snapshots.
 
     One instance is shared by the whole server (:func:`shared_feed`), so Yahoo
-    sees one batched request a minute however many people are connected. Failures back off exponentially and keep the last
-    good snapshot.
+    sees one batched request a minute however many people are connected.
+    Failures back off exponentially and keep the last good snapshot.
     """
 
     def __init__(self, interval_s: float = 60.0,
@@ -446,6 +444,17 @@ class YahooRatesFeed:
                 "last_ok": self.last_ok, "last_error": self.last_error,
                 "next_poll_at": self.next_poll_at,
                 "seed_as_of": self.seed.as_of.isoformat()}
+
+    def bond_marks(self, codes: list[str] | None = None) -> list[sb.BondMark]:
+        """Every registry bond valued at the current market.
+
+        Before the first reading these are the archived closes, labelled SEED.
+        """
+        snap = self.latest()
+        if snap is None:
+            return sb.mark_registry(codes=codes)
+        return sb.mark_registry(snap.now, snap.source, codes=codes,
+                                on=max(date.today(), sb.registry_date()))
 
     def refresh_now(self) -> None:
         self._wake.set()

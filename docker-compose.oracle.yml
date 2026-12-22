@@ -13,7 +13,7 @@ services:
   app:
     build: .
     command: streamlit run app.py --server.address=0.0.0.0 --server.port=8501
-    network_mode: host        # port 8501, and IB Gateway at 127.0.0.1
+    ports: ["8501:8501"]
     env_file: .env
     volumes:
       - algohns-cache:/app/algohns/data/cache
@@ -22,7 +22,6 @@ services:
   trader:
     build: .
     command: python -m algohns.workers.runner
-    network_mode: host
     env_file: .env
     volumes:
       - algohns-cache:/app/algohns/data/cache

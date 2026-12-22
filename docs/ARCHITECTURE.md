@@ -19,10 +19,11 @@ _worker.js             Cloudflare Worker that forwards workers.dev to the app
 ## Market data
 
 ```
-ibkr_feed  (thread, optional)  ----+
-                                   +--> quotes --> every page and the worker
-market_feed (thread, Yahoo 60 s) --+
 sovereign_bonds (last real close) -+
+                                   +--> bonds, curves, Trading Simulation
+market_feed (thread, Yahoo 60 s) --+
+
+quotes (Yahoo, on request) ----------> stocks and ETFs, order ticket
 ```
 
 * **`sovereign_bonds.py`** holds 169 real issues (ISIN, coupon, maturity, close of
@@ -31,22 +32,15 @@ sovereign_bonds (last real close) -+
   country ETFs and FX say how far each country has moved since the last real
   close; that move is applied to the real yields. Nothing is invented: a country
   without a live source keeps its last close and is labelled `SEED`.
-* **`ibkr_feed.py`** reads single bonds and stocks from a Gateway the user runs. It
-  contains no order or account call, and a test checks that on the source code. A
-  closed session clears its quotes at once, so a stale price is never shown.
-* **`quotes.py`** is the only entry point: `live_market()` for bonds and curves,
-  `stock_quotes()` for stocks. IBKR first, then Yahoo, then the archive. The label
-  of the source travels with the price: `IBKR`, `LIVE`, `ETF`, `ETF+RISK`, `FX`,
-  `SEED`, `SIM`.
+  `shared_feed()` is the one instance of the server and `bond_marks()` values the
+  whole registry with it. The label of the source travels with the price: `LIVE`,
+  `ETF`, `ETF+RISK`, `FX`, `SEED`, `SIM`.
+* **`quotes.py`** gives the latest price of stocks and ETFs, with bid and ask.
 * **`fundamentals.py`** measures market cap, beta (two years of weekly returns),
   volatility (one year of daily returns), dividend yield and P/E. Screening, the
   saved strategies and the HFT stock picker share this table.
 * **`core/data_providers.py`** downloads histories and caches them on disk: 45
   seconds for 1-minute bars, half an hour for daily ones.
-
-IBKR prices are licensed to the account holder. The feed therefore stays off while
-the login code is the public default one, and no IBKR price is ever written to the
-repository.
 
 ## Bonds
 

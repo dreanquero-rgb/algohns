@@ -34,7 +34,7 @@ header(
 # scraped page is fetched at most twice an hour.
 _REFRESH_S = {"sovereign": 60}
 _MARK_LABELS = {
-    "IBKR": "Interactive Brokers", "LIVE": "Yahoo yields", "ETF": "Yahoo bond ETFs",
+    "LIVE": "Yahoo yields", "ETF": "Yahoo bond ETFs",
     "ETF+RISK": "Yahoo ETFs + spread model", "FX": "Yahoo currencies",
     "SEED": "archived close",
 }
@@ -226,8 +226,8 @@ with tab_screener:
     elif source == "sovereign":
         st.caption(
             "Terms and closing prices of 21 Dec 2026 from Bigdata.com, moved by "
-            "live quotes. Only rows marked IBKR are direct quotes of that bond; "
-            "the others follow the yield, ETF or currency of their market. "
+            "live Yahoo quotes: each bond follows the yield, ETF or currency of its "
+            "market, it is not a direct quote of that bond. "
             "Taxes ignore exchange-rate gains and losses."
             .replace("21 Dec 2026", registry_date().strftime("%d %b %Y"))
         )

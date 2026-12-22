@@ -79,14 +79,12 @@ def test_marks_without_market_are_the_archived_closes():
     assert all(m.price == m.bond.price and m.source == "SEED" for m in marks)
 
 
-def test_marks_follow_the_curve_and_direct_quotes_win():
+def test_marks_follow_the_curve():
     seed = sb.benchmark_curve("IT")
     up = {"IT": {t: y + 0.10 for t, y in seed.items()}}
-    isin = "IT0005668238"
     marks = {m.bond.isin: m for m in sb.mark_registry(
-        up, {"IT": "ETF"}, {isin: 5.0}, on=sb.registry_date(), codes=["IT"])}
+        up, {"IT": "ETF"}, on=sb.registry_date(), codes=["IT"])}
     other = marks["IT0005584849"]
     assert other.source == "ETF"
     assert other.yield_pct - other.bond.yield_pct == pytest.approx(0.10)
     assert other.price < other.bond.price
-    assert marks[isin].source == "IBKR" and marks[isin].yield_pct == 5.0

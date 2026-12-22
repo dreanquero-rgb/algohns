@@ -51,7 +51,7 @@ def render() -> None:
     ctrl = st.columns([1, 1])
     allow_live = ctrl[0].toggle(
         "Live levels", value=True, key="gcv_live",
-        help="On: archived closes moved by IBKR or Yahoo quotes, and the 10-year "
+        help="On: archived closes moved by Yahoo quotes, and the 10-year "
              "history from FRED. Off: committed data only, no network.")
     if ctrl[1].button("↻ Refresh", key="gcv_load"):
         _structures.clear()

@@ -9,7 +9,7 @@
     workers     background auto-trading (paper accounts)
     data        datasets shipped with the app
 
-Heavy optional packages (QuantLib, PyPortfolioOpt, ib_async, Celery) are imported
+Heavy optional packages (QuantLib, PyPortfolioOpt, Celery) are imported
 lazily: without them the app runs and says what to `pip install`.
 """
 

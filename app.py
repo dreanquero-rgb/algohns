@@ -33,7 +33,7 @@ st.set_page_config(
 _SECRET_KEYS = (
     "ALPACA_API_KEY", "ALPACA_SECRET_KEY",
     "ALPACA_PM_API_KEY", "ALPACA_PM_SECRET_KEY", "ALPACA_PAPER", "ALPACA_BASE_URL",
-    "IBKR_HOST", "IBKR_PORT", "IBKR_CLIENT_ID", "REDIS_URL", "DEFAULT_TAX_RESIDENCE",
+    "REDIS_URL", "DEFAULT_TAX_RESIDENCE",
     "ALGO_AUTO_REBALANCE", "ALGO_STRATEGY", "ALGO_REBALANCE_CRON",
     "ALGO_TARGET_WEIGHTS", "ALGO_SYNC_INTERVAL", "ALGO_ALLOW_CODE_EXEC",
     "ALGO_APP_PASSCODE",
@@ -114,37 +114,20 @@ with st.sidebar:
 # ---------------------------------------------------------------------------
 # Home / Control Center
 # ---------------------------------------------------------------------------
-def _quotes_status() -> list[tuple[str, str, str]]:
-    """(name, state, detail) of each market data source."""
-    from algohns.modules.quotes import live_market
-
-    settings = get_settings()
-    now = live_market().status()
-    if now["ok"]:
-        at = pd.Timestamp(now["last_ok"], unit="s", tz="UTC").tz_convert("Europe/Rome")
-        yahoo = ("Connected", f"Last read {at:%H:%M:%S}, every 60 seconds")
-    elif now["last_error"]:
-        yahoo = ("Not reachable", str(now["last_error"])[:120])
-    else:
-        yahoo = ("Connecting…", "First read in progress")
-    ib = now["ibkr"]
-    if ib is None:
-        why = settings.ibkr_blocked_reason
-        ibkr = (("Off", f"Gateway set, but {why}") if why else
-                ("Not set", "Needs your own IB Gateway, see docs/ORACLE_SETUP.md"))
-    elif ib["connected"]:
-        ibkr = ("Connected", f"{ib['quotes']} instruments quoted, read-only")
-    else:
-        ibkr = ("Not reachable", str(ib["last_error"] or "Waiting for the gateway")[:120])
-    return [("Yahoo Finance", *yahoo), ("Interactive Brokers", *ibkr)]
-
-
 @st.fragment(run_every=20)
 def _quotes_panel() -> None:
-    sources = _quotes_status()
-    for col, (name, state, detail) in zip(st.columns(len(sources)), sources):
-        col.metric(name, state)
-        col.caption(detail)
+    from algohns.modules.market_feed import shared_feed
+
+    now = shared_feed().status()
+    if now["ok"]:
+        at = pd.Timestamp(now["last_ok"], unit="s", tz="UTC").tz_convert("Europe/Rome")
+        state, detail = "Connected", f"Last read {at:%H:%M:%S}, every 60 seconds"
+    elif now["last_error"]:
+        state, detail = "Not reachable", str(now["last_error"])[:120]
+    else:
+        state, detail = "Connecting…", "First read in progress"
+    st.metric("Yahoo Finance", state)
+    st.caption(detail)
 
 
 def home() -> None:

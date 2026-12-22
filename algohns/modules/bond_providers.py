@@ -394,9 +394,9 @@ class LSEGBundledProvider:
 class SovereignProvider:
     """Real government bonds of 18 countries, valued at the live market.
 
-    Terms and archived closes come from the bond registry; IBKR quotes or the
-    Yahoo feed move them (see :mod:`algohns.modules.quotes`). ``market`` holds
-    where each bond's level comes from, so the table shows it row by row.
+    Terms and archived closes come from the bond registry; the Yahoo feed moves
+    them (see :mod:`algohns.modules.market_feed`). ``market`` holds where each
+    bond's level comes from, so the table shows it row by row.
     """
 
     key = "sovereign"
@@ -406,7 +406,7 @@ class SovereignProvider:
         return True
 
     def fetch(self, markets: list[str] | None = None) -> list[ScreenerBond]:
-        from algohns.modules.quotes import live_market
+        from algohns.modules.market_feed import shared_feed
         from algohns.modules.sovereign_bonds import registry_date
 
         today = max(date.today(), registry_date())
@@ -419,7 +419,7 @@ class SovereignProvider:
                 quote_date=(m.bond.as_of if m.source == "SEED" and m.price == m.bond.price
                             else today).isoformat(),
             )
-            for m in live_market().bond_marks()
+            for m in shared_feed().bond_marks()
         ]
 
 
